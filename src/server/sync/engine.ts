@@ -1,11 +1,12 @@
 import { EventEmitter } from 'node:events';
-import type {
-  DeviceInfo,
-  DeviceRecord,
-  SyncEvent,
-  SyncRunLog,
-  ZkFingerprint,
-  ZkUser,
+import {
+  AttendanceStatus,
+  type DeviceInfo,
+  type DeviceRecord,
+  type SyncEvent,
+  type SyncRunLog,
+  type ZkFingerprint,
+  type ZkUser,
 } from '../../shared/types';
 import type { LocalDatabase } from '../db/database';
 import { HajiriApiClient } from '../hajiri/client';
@@ -313,6 +314,7 @@ export class SyncEngine extends EventEmitter {
       const stop = await client.startRealTimeLog(
         (raw) => {
           const freshDevice = this.db.getDeviceById(deviceId) ?? device;
+          const resolvedStatus = this.resolveAttendanceStatus(raw.status, raw.user_id);
           this.db.insertAttendanceBatch([
             {
               device_id: freshDevice.id,
@@ -321,7 +323,7 @@ export class SyncEngine extends EventEmitter {
               uid: raw.uid,
               user_id: raw.user_id,
               timestamp: raw.timestamp,
-              status: raw.status,
+              status: resolvedStatus,
               punch: raw.punch,
               synced: false,
             },
@@ -420,6 +422,41 @@ export class SyncEngine extends EventEmitter {
   /**
    * Ensures a physical terminal is linked with a Hajiri server Device record and keeps its IP/serial up to date.
    */
+  /**
+   * Normalizes ZKTeco attendance verification mode (`status`).
+   * Older ZKTeco firmware (e.g. K40 / JZ4725_TFT Ver 6.60 with `~ExtendFmt=0`) stores
+   * byte 26 as `0` for 1:N fingerprint punches even when the user has no PIN password set.
+   */
+  private resolveAttendanceStatus(
+    rawStatus: number,
+    userId: string,
+    deviceUsers?: ZkUser[],
+    deviceTemplates?: ZkFingerprint[]
+  ): number {
+    if (rawStatus !== AttendanceStatus.PASSWORD) {
+      return rawStatus;
+    }
+
+    const user =
+      deviceUsers?.find((u) => u.user_id === userId) ??
+      this.db.listUsers().find((u) => u.user_id === userId);
+    const hasPassword = Boolean(user?.password && user.password.trim() !== '');
+    if (hasPassword) {
+      return AttendanceStatus.PASSWORD;
+    }
+
+    const hasFingerprint = deviceTemplates
+      ? deviceTemplates.some((t) => t.user_id === userId)
+      : this.db.listFingerprints(userId).length > 0;
+    const hasCard = Boolean(user && user.card > 0);
+
+    if (hasFingerprint || !hasCard) {
+      return AttendanceStatus.FINGERPRINT;
+    }
+
+    return AttendanceStatus.CARD;
+  }
+
   private async reconcileDeviceWithHajiri(
     device: DeviceRecord,
     info: DeviceInfo,
@@ -682,6 +719,12 @@ export class SyncEngine extends EventEmitter {
           this.db.upsertUsers(deviceUsers);
         }
 
+        const deviceTemplates = await client.getTemplates(deviceUsers);
+        if (deviceTemplates.length > 0) {
+          pulledFingerprints = this.db.upsertFingerprints(deviceTemplates, false);
+          notes.push(`Read ${deviceTemplates.length} fingerprint templates from terminal`);
+        }
+
         const rawAttendances = await client.getAttendances();
         const staged = this.db.insertAttendanceBatch(
           rawAttendances.map((a) => ({
@@ -691,19 +734,13 @@ export class SyncEngine extends EventEmitter {
             uid: a.uid,
             user_id: a.user_id,
             timestamp: a.timestamp,
-            status: a.status,
+            status: this.resolveAttendanceStatus(a.status, a.user_id, deviceUsers, deviceTemplates),
             punch: a.punch,
             synced: false,
           }))
         );
         pulledPunches = staged.inserted;
         notes.push(`Terminal held ${rawAttendances.length} punches (${staged.inserted} new staged locally)`);
-
-        const deviceTemplates = await client.getTemplates(deviceUsers);
-        if (deviceTemplates.length > 0) {
-          pulledFingerprints = this.db.upsertFingerprints(deviceTemplates, false);
-          notes.push(`Read ${deviceTemplates.length} fingerprint templates from terminal`);
-        }
 
         // 3. Reconcile device + push staged attendance & fingerprints to Hajiri server (unless pull-only)
         let serverConfirmedAttendance = false;

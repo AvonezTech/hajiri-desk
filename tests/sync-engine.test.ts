@@ -237,4 +237,27 @@ describe('Safe Incremental SyncEngine', () => {
       await engine.shutdown();
     }
   });
+
+  it('normalizes K40 ExtendFmt=0 status=0 fingerprint punches for users without a terminal password', async () => {
+    const ip = `sim://k40-status-${Date.now()}`;
+    const dev = db.upsertDevice({
+      name: 'Office K40',
+      ip,
+      port: 4370,
+      is_simulated: true,
+    });
+
+    // User #11 has a fingerprint and no password (exact K40 Ver 6.60 scenario)
+    db.upsertUsers([
+      { uid: 1, user_id: '1', name: 'Aarav Sharma', privilege: 0, password: '', group_id: '', card: 0 },
+    ]);
+    injectSimulatedPunch(`${dev.id}:${ip}`, { user_id: '1', punch: 0, status: 0 });
+
+    const engine = new SyncEngine(db);
+    const run = await engine.syncDevice(dev.id, 'manual', { pullOnly: true });
+    expect(run.status).toBe('success');
+
+    const latest = db.queryAttendance({ user_id: '1' }).items[0];
+    expect(latest.status).toBe(1); // Normalized to Fingerprint instead of Password
+  });
 });
