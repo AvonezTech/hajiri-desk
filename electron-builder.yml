@@ -1,0 +1,25 @@
+appId: com.hajiri.desk
+productName: Hajiri Desk
+extraMetadata:
+  main: dist-electron/main.js
+directories:
+  output: release
+files:
+  - dist-electron/**/*
+  - dist-renderer/**/*
+  - node_modules/sql.js/**/*
+  - package.json
+asarUnpack:
+  - node_modules/sql.js/dist/sql-wasm.wasm
+linux:
+  target:
+    - AppImage
+    - deb
+  category: Office
+win:
+  target:
+    - nsis
+mac:
+  target:
+    - dmg
+  category: public.app-category.productivity

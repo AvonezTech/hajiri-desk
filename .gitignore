@@ -1,0 +1,10 @@
+node_modules/
+dist-renderer/
+dist-electron/
+dist-server/
+release/
+data/
+*.sqlite
+*.db
+*.tgz
+.DS_Store

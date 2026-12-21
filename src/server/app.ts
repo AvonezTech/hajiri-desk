@@ -1,0 +1,626 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import express, { type Express, type Request, type Response } from 'express';
+import cors from 'cors';
+import type { LocalDatabase } from './db/database';
+import { HajiriApiClient } from './hajiri/client';
+import { parsePairingCode } from './hajiri/pairing';
+import { SyncEngine } from './sync/engine';
+import {
+  discoverLanZKTecoDevices,
+  getLocalLanSubnets,
+  injectSimulatedPunch,
+  isSimulatedDevice,
+} from './zkteco';
+import {
+  PUNCH_LABELS,
+  STATUS_LABELS,
+  type AppSettings,
+  type DeviceInput,
+  type OverviewStats,
+  type SyncEvent,
+} from '../shared/types';
+
+export interface ServerContext {
+  app: Express;
+  db: LocalDatabase;
+  syncEngine: SyncEngine;
+}
+
+export function createExpressApp(
+  db: LocalDatabase,
+  syncEngine: SyncEngine,
+  options: { staticDir?: string } = {}
+): Express {
+  const app = express();
+  app.use(cors());
+  app.use(express.json({ limit: '10mb' }));
+
+  const wrap =
+    (handler: (req: Request, res: Response) => Promise<void> | void) =>
+    async (req: Request, res: Response) => {
+      try {
+        await handler(req, res);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        res.status(400).json({ success: false, message });
+      }
+    };
+
+  // ==================== Server-Sent Events (Live Updates) ====================
+
+  app.get('/api/events', (req, res) => {
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+
+    const send = (event: SyncEvent) => {
+      res.write(`data: ${JSON.stringify(event)}\n\n`);
+    };
+
+    const listener = (event: SyncEvent) => send(event);
+    syncEngine.on('event', listener);
+
+    const keepAlive = setInterval(() => {
+      res.write(': ping\n\n');
+    }, 20000);
+
+    req.on('close', () => {
+      clearInterval(keepAlive);
+      syncEngine.off('event', listener);
+    });
+  });
+
+  // ==================== Status & Overview ====================
+
+  app.get(
+    '/api/status',
+    wrap((_req, res) => {
+      const counts = db.getCounts();
+      const engineStatus = syncEngine.getStatus();
+      const overview: OverviewStats = {
+        ...counts,
+        isSyncing: engineStatus.isSyncing,
+        autoSyncEnabled: engineStatus.autoSyncEnabled,
+        autoSyncIntervalMinutes: engineStatus.autoSyncIntervalMinutes,
+        nextAutoSyncAt: engineStatus.nextAutoSyncAt,
+      };
+      res.json({
+        success: true,
+        data: overview,
+        liveDeviceIds: engineStatus.liveDeviceIds,
+        reconnectingDeviceIds: engineStatus.reconnectingDeviceIds,
+        dbPath: db.getFilePath(),
+      });
+    })
+  );
+
+  // ==================== Settings & Hajiri Server ====================
+
+  app.get(
+    '/api/settings',
+    wrap((_req, res) => {
+      res.json({ success: true, data: db.getSettings() });
+    })
+  );
+
+  app.put(
+    '/api/settings',
+    wrap((req, res) => {
+      const patch = req.body as Partial<AppSettings>;
+      const updated = db.updateSettings(patch);
+      syncEngine.configureScheduler();
+      res.json({ success: true, data: updated });
+    })
+  );
+
+  app.post(
+    '/api/hajiri/test',
+    wrap(async (req, res) => {
+      const current = db.getSettings();
+      const body = (req.body || {}) as Partial<AppSettings>;
+      const client = new HajiriApiClient({
+        hajiriBaseUrl: body.hajiriBaseUrl ?? current.hajiriBaseUrl,
+        hajiriApiKey: body.hajiriApiKey ?? current.hajiriApiKey,
+        allowInsecureTls: body.allowInsecureTls ?? current.allowInsecureTls,
+      });
+      const health = await client.checkHealth();
+      res.json({ success: true, data: health });
+    })
+  );
+
+  app.post(
+    '/api/hajiri/pair',
+    wrap(async (req, res) => {
+      const body = (req.body || {}) as {
+        code?: string;
+        autoScan?: boolean;
+        autoSyncNow?: boolean;
+      };
+      if (!body.code || !body.code.trim()) {
+        res.status(422).json({ success: false, message: 'Paste a pairing code from Hajiri Filament first.' });
+        return;
+      }
+
+      const parsed = parsePairingCode(body.code);
+      const current = db.getSettings();
+      const candidateSettings = {
+        hajiriBaseUrl: parsed.hajiriBaseUrl,
+        hajiriApiKey: parsed.hajiriApiKey,
+        allowInsecureTls: parsed.allowInsecureTls ?? current.allowInsecureTls,
+      };
+
+      const hajiri = new HajiriApiClient(candidateSettings);
+      const health = await hajiri.checkHealth();
+      if (!health.ok) {
+        res.status(400).json({
+          success: false,
+          message: health.error || `Could not reach Hajiri server at ${parsed.hajiriBaseUrl}`,
+          health,
+        });
+        return;
+      }
+
+      const updatedSettings = db.updateSettings({
+        ...candidateSettings,
+        autoSyncEnabled: parsed.autoSyncEnabled,
+        autoSyncIntervalMinutes: parsed.autoSyncIntervalMinutes,
+      });
+      syncEngine.configureScheduler();
+
+      // Pull existing configured devices from Hajiri
+      try {
+        await syncEngine.pullDevicesFromHajiri();
+      } catch {
+        // Continue even if remote devices list is empty
+      }
+
+      let scannedSubnets: string[] = [];
+      let discoveredCount = 0;
+      const adoptedDevices = [];
+
+      if (body.autoScan !== false) {
+        try {
+          const scan = await discoverLanZKTecoDevices();
+          scannedSubnets = scan.scannedSubnets;
+          discoveredCount = scan.devices.length;
+
+          for (const found of scan.devices) {
+            if (!found.verified || !found.info) continue;
+            const label =
+              found.info.deviceName && found.info.deviceName !== 'ZKTeco Terminal'
+                ? `${found.info.deviceName} (${found.ip})`
+                : `Terminal ${found.ip}`;
+
+            let remoteId: number | null = null;
+            try {
+              const registered = await hajiri.createDevice({
+                name: label,
+                serial_number: found.info.serialNumber,
+                ip: found.ip,
+                port: found.port,
+                timeout: 15,
+                password: 0,
+                is_active: true,
+              });
+              remoteId = registered.id ?? null;
+            } catch {
+              // Still adopt locally
+            }
+
+            const saved = db.upsertDevice({
+              remote_id: remoteId,
+              name: label,
+              serial_number: found.info.serialNumber,
+              ip: found.ip,
+              port: found.port,
+              timeout: 15,
+              password: 0,
+              is_active: true,
+            });
+            adoptedDevices.push(saved);
+          }
+        } catch {
+          // LAN scan is best-effort
+        }
+      }
+
+      res.json({
+        success: true,
+        data: {
+          health,
+          settings: updatedSettings,
+          scannedSubnets,
+          discoveredCount,
+          adoptedDevices,
+        },
+      });
+    })
+  );
+
+  app.post(
+    '/api/hajiri/pull-devices',
+    wrap(async (_req, res) => {
+      const devices = await syncEngine.pullDevicesFromHajiri();
+      res.json({ success: true, data: devices, count: devices.length });
+    })
+  );
+
+  app.post(
+    '/api/hajiri/pull-directory',
+    wrap(async (_req, res) => {
+      const counts = await syncEngine.pullDirectoryFromHajiri();
+      res.json({ success: true, data: counts });
+    })
+  );
+
+  // ==================== LAN Network Discovery ====================
+
+  app.get(
+    '/api/network/subnets',
+    wrap((_req, res) => {
+      res.json({
+        success: true,
+        data: getLocalLanSubnets(),
+      });
+    })
+  );
+
+  app.post(
+    '/api/devices/discover',
+    wrap(async (req, res) => {
+      const body = (req.body || {}) as {
+        subnet?: string;
+        port?: number;
+        password?: number;
+      };
+      const scan = await discoverLanZKTecoDevices({
+        subnet: body.subnet,
+        port: body.port ? Number(body.port) : 4370,
+        password: body.password ? Number(body.password) : 0,
+      });
+
+      const existingDevices = db.listDevices();
+      const enriched = scan.devices.map((found) => {
+        const serial = found.info?.serialNumber;
+        const bySerial = serial
+          ? existingDevices.find((d) => d.serial_number && d.serial_number === serial)
+          : undefined;
+        const byIp = existingDevices.find((d) => d.ip === found.ip && d.port === found.port);
+        const matched = bySerial ?? byIp;
+        return {
+          ...found,
+          matchedDeviceId: matched?.id ?? null,
+          matchedBy: bySerial ? ('serial' as const) : byIp ? ('ip' as const) : null,
+        };
+      });
+
+      res.json({
+        success: true,
+        scannedSubnets: scan.scannedSubnets,
+        data: enriched,
+      });
+    })
+  );
+
+  // ==================== Devices ====================
+
+  app.get(
+    '/api/devices',
+    wrap((_req, res) => {
+      const status = syncEngine.getStatus();
+      res.json({
+        success: true,
+        data: db.listDevices(),
+        liveDeviceIds: status.liveDeviceIds,
+        reconnectingDeviceIds: status.reconnectingDeviceIds,
+      });
+    })
+  );
+
+  app.post(
+    '/api/devices',
+    wrap(async (req, res) => {
+      const body = req.body as DeviceInput & { registerOnServer?: boolean };
+      if (!body.ip || !body.ip.trim()) {
+        res.status(422).json({ success: false, message: 'Device IP address is required' });
+        return;
+      }
+
+      let remoteId = body.remote_id ?? null;
+      if (body.registerOnServer && !body.ip.startsWith('sim://')) {
+        try {
+          const hajiri = new HajiriApiClient(db.getSettings());
+          const createdRemote = await hajiri.createDevice(body);
+          remoteId = createdRemote.id ?? null;
+        } catch {
+          // Still save locally so user doesn't lose configuration
+        }
+      }
+
+      const device = db.upsertDevice({ ...body, remote_id: remoteId });
+      res.status(201).json({ success: true, data: device });
+    })
+  );
+
+  app.patch(
+    '/api/devices/:id',
+    wrap(async (req, res) => {
+      const id = Number(req.params.id);
+      const existing = db.getDeviceById(id);
+      if (!existing) {
+        res.status(404).json({ success: false, message: 'Device not found' });
+        return;
+      }
+      const updated = db.updateDevice(id, req.body as Partial<DeviceInput>);
+      if (updated?.remote_id && req.body.syncToServer) {
+        try {
+          const hajiri = new HajiriApiClient(db.getSettings());
+          await hajiri.updateDevice(updated.remote_id, req.body);
+        } catch {
+          // Keep local update
+        }
+      }
+      res.json({ success: true, data: updated });
+    })
+  );
+
+  app.delete(
+    '/api/devices/:id',
+    wrap(async (req, res) => {
+      const id = Number(req.params.id);
+      await syncEngine.stopLiveMonitor(id);
+      const deleted = db.deleteDevice(id);
+      if (!deleted) {
+        res.status(404).json({ success: false, message: 'Device not found' });
+        return;
+      }
+      res.json({ success: true });
+    })
+  );
+
+  app.post(
+    '/api/devices/:id/test',
+    wrap(async (req, res) => {
+      const id = Number(req.params.id);
+      const info = await syncEngine.testDeviceConnection(id);
+      res.json({ success: true, data: info });
+    })
+  );
+
+  app.post(
+    '/api/devices/:id/beep',
+    wrap(async (req, res) => {
+      const id = Number(req.params.id);
+      const voiceIndex = Number(req.body?.voiceIndex ?? 24);
+      await syncEngine.beepDevice(id, voiceIndex);
+      res.json({ success: true });
+    })
+  );
+
+  app.post(
+    '/api/devices/:id/sync-clock',
+    wrap(async (req, res) => {
+      const id = Number(req.params.id);
+      const result = await syncEngine.syncDeviceClock(id);
+      res.json({ success: true, data: result });
+    })
+  );
+
+  app.post(
+    '/api/devices/:id/sync',
+    wrap(async (req, res) => {
+      const id = Number(req.params.id);
+      const pullOnly = Boolean(req.body?.pullOnly);
+      const log = await syncEngine.syncDevice(id, pullOnly ? 'device-pull' : 'manual', { pullOnly });
+      res.json({ success: true, data: log });
+    })
+  );
+
+  app.post(
+    '/api/devices/:id/live/start',
+    wrap(async (req, res) => {
+      const id = Number(req.params.id);
+      await syncEngine.startLiveMonitor(id);
+      res.json({ success: true, liveDeviceIds: syncEngine.getStatus().liveDeviceIds });
+    })
+  );
+
+  app.post(
+    '/api/devices/:id/live/stop',
+    wrap(async (req, res) => {
+      const id = Number(req.params.id);
+      await syncEngine.stopLiveMonitor(id);
+      res.json({ success: true, liveDeviceIds: syncEngine.getStatus().liveDeviceIds });
+    })
+  );
+
+  app.post(
+    '/api/devices/:id/simulate-punch',
+    wrap((req, res) => {
+      const id = Number(req.params.id);
+      const device = db.getDeviceById(id);
+      if (!device || !isSimulatedDevice(device)) {
+        res.status(400).json({ success: false, message: 'Device is not a simulator terminal' });
+        return;
+      }
+      const userId = String(req.body?.user_id || '1');
+      const punch = Number(req.body?.punch ?? 0);
+      const status = Number(req.body?.status ?? 1);
+      const record = injectSimulatedPunch(`${device.id}:${device.ip}`, {
+        user_id: userId,
+        punch,
+        status,
+      });
+      res.json({ success: true, data: record });
+    })
+  );
+
+  // ==================== Sync Actions & History ====================
+
+  app.post(
+    '/api/sync/all',
+    wrap(async (_req, res) => {
+      const logs = await syncEngine.syncAll('manual');
+      res.json({ success: true, data: logs });
+    })
+  );
+
+  app.post(
+    '/api/sync/push-unsynced',
+    wrap(async (req, res) => {
+      const deviceId = req.body?.device_id ? Number(req.body.device_id) : undefined;
+      const run = db.createSyncLog({
+        device_id: deviceId ?? null,
+        device_name: deviceId ? db.getDeviceById(deviceId)?.name ?? null : 'All staged records',
+        trigger: 'push-only',
+        message: 'Pushing staged unsynced records to Hajiri',
+      });
+
+      try {
+        const result = await syncEngine.pushUnsyncedToHajiri(deviceId);
+        const updated = db.updateSyncLog(run.id, {
+          status: 'success',
+          finished_at: new Date().toISOString(),
+          pushed_punches: result.pushedPunches,
+          skipped_punches: result.skippedPunches,
+          pushed_fingerprints: result.pushedFingerprints,
+          message: `Uploaded ${result.pushedPunches} punches (${result.skippedPunches} already on server)`,
+          details:
+            result.unknownUsers.length > 0
+              ? `Unknown user IDs retained locally: ${result.unknownUsers.join(', ')}`
+              : null,
+        });
+        res.json({ success: true, data: result, log: updated });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        db.updateSyncLog(run.id, {
+          status: 'failed',
+          finished_at: new Date().toISOString(),
+          message: `Push failed: ${msg}`,
+        });
+        throw err;
+      }
+    })
+  );
+
+  app.get(
+    '/api/sync/logs',
+    wrap((req, res) => {
+      const limit = Math.min(Math.max(Number(req.query.limit ?? 60), 1), 300);
+      res.json({ success: true, data: db.listSyncLogs(limit) });
+    })
+  );
+
+  // ==================== Attendance Records & Export ====================
+
+  app.get(
+    '/api/attendance',
+    wrap((req, res) => {
+      const result = db.queryAttendance({
+        search: req.query.search ? String(req.query.search) : undefined,
+        user_id: req.query.user_id ? String(req.query.user_id) : undefined,
+        device_id: req.query.device_id ? Number(req.query.device_id) : undefined,
+        punch: req.query.punch !== undefined && req.query.punch !== '' ? Number(req.query.punch) : undefined,
+        synced: (req.query.synced as 'all' | 'synced' | 'unsynced') || 'all',
+        from: req.query.from ? String(req.query.from) : undefined,
+        to: req.query.to ? String(req.query.to) : undefined,
+        page: req.query.page ? Number(req.query.page) : 1,
+        perPage: req.query.perPage ? Number(req.query.perPage) : 50,
+      });
+      res.json({ success: true, ...result });
+    })
+  );
+
+  app.get(
+    '/api/attendance/export.csv',
+    wrap((req, res) => {
+      const result = db.queryAttendance({
+        search: req.query.search ? String(req.query.search) : undefined,
+        device_id: req.query.device_id ? Number(req.query.device_id) : undefined,
+        synced: (req.query.synced as 'all' | 'synced' | 'unsynced') || 'all',
+        from: req.query.from ? String(req.query.from) : undefined,
+        to: req.query.to ? String(req.query.to) : undefined,
+        page: 1,
+        perPage: 0,
+      });
+
+      const escape = (v: unknown) => {
+        const s = String(v ?? '');
+        return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+      };
+
+      const header = [
+        'ID',
+        'Employee ID',
+        'Employee Name',
+        'Timestamp',
+        'Punch Type',
+        'Verification',
+        'Terminal',
+        'Serial Number',
+        'Synced to Hajiri',
+        'Synced At',
+      ];
+      const rows = result.items.map((r) => [
+        r.id,
+        r.user_id,
+        r.user_name ?? '',
+        r.timestamp,
+        PUNCH_LABELS[r.punch] ?? r.punch,
+        STATUS_LABELS[r.status] ?? r.status,
+        r.device_name ?? '',
+        r.device_serial ?? '',
+        r.synced ? 'Yes' : 'Pending',
+        r.synced_at ?? '',
+      ]);
+
+      const csv = [header, ...rows].map((row) => row.map(escape).join(',')).join('\n');
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="hajiri-attendance-${Date.now()}.csv"`);
+      res.send(csv);
+    })
+  );
+
+  // ==================== Users & Fingerprints ====================
+
+  app.get(
+    '/api/users',
+    wrap((req, res) => {
+      const search = req.query.search ? String(req.query.search) : undefined;
+      const users = db.listUsers(search);
+      const fingerprints = db.listFingerprints();
+      const fpCountByUser = new Map<string, number>();
+      for (const fp of fingerprints) {
+        fpCountByUser.set(fp.user_id, (fpCountByUser.get(fp.user_id) ?? 0) + 1);
+      }
+      res.json({
+        success: true,
+        data: users.map((u) => ({
+          ...u,
+          fingerprint_count: fpCountByUser.get(u.user_id) ?? 0,
+        })),
+      });
+    })
+  );
+
+  app.get(
+    '/api/fingerprints',
+    wrap((req, res) => {
+      const userId = req.query.user_id ? String(req.query.user_id) : undefined;
+      res.json({ success: true, data: db.listFingerprints(userId) });
+    })
+  );
+
+  // ==================== Static Renderer (Production / Headless) ====================
+
+  if (options.staticDir && fs.existsSync(options.staticDir)) {
+    app.use(express.static(options.staticDir));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(options.staticDir!, 'index.html'));
+    });
+  }
+
+  return app;
+}

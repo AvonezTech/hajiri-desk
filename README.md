@@ -1,0 +1,157 @@
+<div align="center">
+    <h1>Hajiri Desk</h1>
+</div>
+
+<p align="center">
+    <a href="https://www.npmjs.com/package/@avoneztech/hajiri-desk"><img src="https://img.shields.io/npm/v/@avoneztech/hajiri-desk.svg?style=flat-square" alt="npm"></a>
+    <a href="https://nodejs.org"><img src="https://img.shields.io/node/v/@avoneztech/hajiri-desk.svg?style=flat-square" alt="Node.js"></a>
+    <a href="https://github.com/AvonezTech/hajiri-desk/actions"><img src="https://img.shields.io/github/actions/workflow/status/AvonezTech/hajiri-desk/ci.yml?branch=main&label=Tests&style=flat-square" alt="CI"></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg?style=flat-square" alt="License"></a>
+</p>
+
+A zero-compilation ZKTeco biometric attendance &amp; LAN sync bridge for **Hajiri HRMS (Laravel + Filament)**:
+pair with a single command from Filament, auto-discover ZKTeco terminals on your router LAN,
+capture live finger punches, and keep attendance synced reliably even when the internet drops.
+
+## How it fits together
+
+ZKTeco terminals (K40, K20 Pro, etc.) speak a binary protocol **only on your local office LAN (port 4370)**.
+A hosted Hajiri Laravel + Filament server cannot reach inside your office router, so **Hajiri Desk** runs on
+any laptop, office PC, or Raspberry Pi on the same router:
+
+```
+┌─────────────────────┐   TCP/UDP :4370   ┌──────────────────────┐   HTTPS /api/*   ┌───────────────────────────┐
+│  ZKTeco Terminal    │◀─────────────────▶│     Hajiri Desk      │─────────────────▶│  Hajiri Laravel+Filament  │
+│  192.168.1.201:4370 │    (LAN only)     │  local SQLite queue  │   (auto-retry)   │  https://hajiri.example   │
+└─────────────────────┘                   └──────────────────────┘                  └───────────────────────────┘
+```
+
+- **Zero data loss offline.** Every punch is staged locally in SQLite first and uploaded with automatic retries once connectivity returns.
+- **No manual IP hunting.** Built-in LAN discovery scans your router subnet on port `4370`, verifies each ZKTeco device, and tracks DHCP IP changes by serial number.
+- **Safe incremental sync.** Never wipes terminal users or fingerprints (`CMD_CLEAR_DATA`). Automatically fixes drifted terminal clocks and pushes new Hajiri employees down to the hardware.
+
+## Installation & Quick Start
+
+Requires **Node.js 18+**. No native C++ toolchain or Python installation needed.
+
+### Option 1 — One-line pairing from Hajiri Filament (recommended)
+
+In Hajiri Filament, open **Dev → Devices → Connect Hajiri Desk** and copy the pairing command:
+
+```bash
+npx @avoneztech/hajiri-desk --pair "hajiridesk://setup?url=https%3A%2F%2Fhajiri.example.com&key=YOUR_KEY&interval=5&autoSync=1"
+```
+
+That single command:
+1. Connects to your Hajiri server and verifies `/api/health`.
+2. Scans your office router LAN for ZKTeco terminals on port `4370`.
+3. Registers every discovered terminal in Hajiri Filament and turns on background auto-sync.
+4. Opens the Hajiri Desk web console at `http://127.0.0.1:4377`.
+
+### Option 2 — Run directly without a pairing code
+
+```bash
+npx @avoneztech/hajiri-desk
+```
+
+Or install globally so staff can simply type `hajiri-desk`:
+
+```bash
+npm install -g @avoneztech/hajiri-desk
+hajiri-desk
+```
+
+Your devices, settings, and offline attendance queue are stored persistently in your OS user-data folder
+(`~/.local/share/hajiri-desk/` on Linux, `~/Library/Application Support/hajiri-desk/` on macOS,
+`%APPDATA%\hajiri-desk\` on Windows) — never lost across `npx` runs.
+
+## Start automatically on boot
+
+Keep Hajiri Desk syncing quietly in the background every time the office PC turns on:
+
+```bash
+npm install -g @avoneztech/hajiri-desk
+hajiri-desk autostart on      # Installs systemd user service / LaunchAgent / Windows Startup launcher
+hajiri-desk autostart status  # Check autostart state
+hajiri-desk autostart off     # Remove autostart entry
+```
+
+## CLI Commands
+
+| Command | What it does |
+| --- | --- |
+| `hajiri-desk` | Start the local server & open the web console in your browser. |
+| `hajiri-desk --pair "<code>"` | Apply a Filament pairing code, auto-discover LAN terminals, and launch. |
+| `hajiri-desk scan` | Scan your router LAN on port `4370` and print every ZKTeco terminal found. |
+| `hajiri-desk sync` | Run one full incremental sync across active terminals and exit (great for cron). |
+| `hajiri-desk --headless` | Start without opening a browser (for Raspberry Pi, Mini PC, PM2, systemd). |
+| `hajiri-desk autostart on\|off\|status` | Manage automatic background startup on Linux, macOS, or Windows. |
+
+## Configuration
+
+Every option can be set via the web UI, CLI flags, or environment variables:
+
+| Environment Variable | CLI Flag | Default | What it does |
+| --- | --- | --- | --- |
+| `HAJIRI_URL` | `--url` | `https://hajiri.test` | Hajiri Laravel server base URL. |
+| `HAJIRI_API_KEY` | `--api-key` | — | Matches `HAJIRI_API_KEY` in Laravel `.env`. |
+| `HAJIRI_DESK_PORT` | `-p, --port` | `4377` | Local HTTP port for the web console. |
+| `HAJIRI_DESK_HOST` | `-H, --host` | `127.0.0.1` | Bind address (`0.0.0.0` for LAN browser access). |
+| `HAJIRI_DESK_DB_PATH` | `--db` | OS user data dir | Path to local SQLite staging database. |
+
+## Running 24/7 on a Raspberry Pi or Linux Server
+
+```bash
+npm install -g @avoneztech/hajiri-desk pm2
+pm2 start hajiri-desk -- --headless --port 4377
+pm2 save && pm2 startup
+```
+
+## Programmatic Node.js API
+
+`@avoneztech/hajiri-desk` also exports the native ZKTeco driver, LAN scanner, and sync engine for custom scripts:
+
+```ts
+import { ZKTecoClient, discoverLanZKTecoDevices } from '@avoneztech/hajiri-desk';
+
+const { devices } = await discoverLanZKTecoDevices();
+
+const zk = new ZKTecoClient({ ip: '192.168.1.201', port: 4370 });
+await zk.connect();
+const info = await zk.getInfo();
+const punches = await zk.getAttendances();
+await zk.disconnect();
+```
+
+## Native Desktop Installers (Electron)
+
+If you prefer a double-click `.exe`, `.dmg`, `.AppImage`, or `.deb` installer with a system tray icon:
+
+```bash
+git clone https://github.com/AvonezTech/hajiri-desk.git
+cd hajiri-desk
+npm install
+npm run package
+```
+
+## Development & Testing
+
+```bash
+npm run dev:web     # Express API + Vite hot reload in browser
+npm run dev         # Full Electron + Express + Vite
+npm run typecheck
+npm test
+npm run build:pkg
+```
+
+## Changelog
+
+Please see [CHANGELOG.md](CHANGELOG.md) for recent changes.
+
+## Credits
+
+- [AvonezTech](https://github.com/AvonezTech)
+
+## License
+
+Hajiri Desk is open-sourced software licensed under the [MIT license](LICENSE).
