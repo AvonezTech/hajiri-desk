@@ -230,6 +230,7 @@ export const deskApi = {
   getCsvExportUrl: (params: {
     search?: string;
     device_id?: number;
+    punch?: number | '';
     synced?: 'all' | 'synced' | 'unsynced';
     from?: string;
     to?: string;
@@ -237,6 +238,7 @@ export const deskApi = {
     const qs = new URLSearchParams();
     if (params.search) qs.set('search', params.search);
     if (params.device_id) qs.set('device_id', String(params.device_id));
+    if (params.punch !== undefined && params.punch !== '') qs.set('punch', String(params.punch));
     if (params.synced && params.synced !== 'all') qs.set('synced', params.synced);
     if (params.from) qs.set('from', params.from);
     if (params.to) qs.set('to', params.to);

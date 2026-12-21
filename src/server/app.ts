@@ -539,6 +539,10 @@ export function createExpressApp(
       const result = db.queryAttendance({
         search: req.query.search ? String(req.query.search) : undefined,
         device_id: req.query.device_id ? Number(req.query.device_id) : undefined,
+        punch:
+          req.query.punch !== undefined && req.query.punch !== ''
+            ? Number(req.query.punch)
+            : undefined,
         synced: (req.query.synced as 'all' | 'synced' | 'unsynced') || 'all',
         from: req.query.from ? String(req.query.from) : undefined,
         to: req.query.to ? String(req.query.to) : undefined,

@@ -8,10 +8,12 @@ export function EmployeesPage({
   refreshSignal,
   busyAction,
   onPullDirectory,
+  onNotify,
 }: {
   refreshSignal: number;
   busyAction: string | null;
   onPullDirectory: () => void;
+  onNotify: (tone: 'success' | 'error' | 'info', text: string) => void;
 }) {
   const [search, setSearch] = useState('');
   const [users, setUsers] = useState<UserWithBiometrics[]>([]);
@@ -24,10 +26,12 @@ export function EmployeesPage({
     try {
       const res = await deskApi.listUsers(search || undefined);
       setUsers(res.data);
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Failed to load employees');
     } finally {
       setLoading(false);
     }
-  }, [search]);
+  }, [search, onNotify]);
 
   useEffect(() => {
     void loadUsers();
@@ -38,8 +42,13 @@ export function EmployeesPage({
       setTemplates([]);
       return;
     }
-    void deskApi.listFingerprints(selectedUserId).then((res) => setTemplates(res.data));
-  }, [selectedUserId, refreshSignal]);
+    void deskApi
+      .listFingerprints(selectedUserId)
+      .then((res) => setTemplates(res.data))
+      .catch((err) => {
+        onNotify('error', err instanceof Error ? err.message : 'Failed to load fingerprint templates');
+      });
+  }, [selectedUserId, refreshSignal, onNotify]);
 
   const selectedUser = users.find((u) => u.user_id === selectedUserId) ?? null;
 

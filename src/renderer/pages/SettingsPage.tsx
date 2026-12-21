@@ -20,12 +20,36 @@ export function SettingsPage({
   const [pairing, setPairing] = useState(false);
   const [testResult, setTestResult] = useState<HajiriHealthResponse | null>(null);
 
+  const [loadError, setLoadError] = useState<string | null>(null);
+
   useEffect(() => {
-    void deskApi.getSettings().then((res) => setForm(res.data));
-  }, []);
+    let active = true;
+    deskApi
+      .getSettings()
+      .then((res) => {
+        if (active) {
+          setForm(res.data);
+          setLoadError(null);
+        }
+      })
+      .catch((err) => {
+        if (active) {
+          const msg = err instanceof Error ? err.message : 'Unable to load settings';
+          setLoadError(msg);
+          onNotify('error', msg);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [onNotify]);
 
   if (!form) {
-    return <div className="panel p-8 text-sm text-[#556677]">Loading settings...</div>;
+    return (
+      <div className="panel p-8 text-sm text-[#556677]">
+        {loadError ? `Failed to load settings: ${loadError}` : 'Loading settings...'}
+      </div>
+    );
   }
 
   const update = <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => {

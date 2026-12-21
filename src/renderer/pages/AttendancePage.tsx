@@ -21,11 +21,13 @@ export function AttendancePage({
   refreshSignal,
   busyAction,
   onPushUnsynced,
+  onNotify,
 }: {
   devices: DeviceRecord[];
   refreshSignal: number;
   busyAction: string | null;
   onPushUnsynced: () => void;
+  onNotify: (tone: 'success' | 'error' | 'info', text: string) => void;
 }) {
   const [search, setSearch] = useState('');
   const [deviceId, setDeviceId] = useState<string>('');
@@ -56,10 +58,12 @@ export function AttendancePage({
       setItems(res.items);
       setTotal(res.total);
       setTotalPages(res.totalPages);
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Failed to load attendance ledger');
     } finally {
       setLoading(false);
     }
-  }, [search, deviceId, punch, synced, fromDate, toDate, page]);
+  }, [search, deviceId, punch, synced, fromDate, toDate, page, onNotify]);
 
   useEffect(() => {
     void load();
@@ -69,11 +73,17 @@ export function AttendancePage({
     const url = deskApi.getCsvExportUrl({
       search: search || undefined,
       device_id: deviceId ? Number(deviceId) : undefined,
+      punch: punch !== '' ? Number(punch) : '',
       synced,
       from: fromDate ? `${fromDate} 00:00:00` : undefined,
       to: toDate ? `${toDate} 23:59:59` : undefined,
     });
-    window.open(url, '_blank');
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `hajiri-attendance-${Date.now()}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
   };
 
   return (

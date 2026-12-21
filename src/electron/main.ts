@@ -44,7 +44,7 @@ async function createWindow(apiBaseUrl: string) {
   });
 }
 
-function setupTray() {
+function setupTray(apiBaseUrl: string) {
   // 16x16 minimal teal square PNG data URL for cross-platform tray icon
   const icon = nativeImage.createFromDataURL(
     'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAIklEQVR42mNgYGBg+P//fwYGBgZGBrIBI8OoAaMGjBowAAAwlQQR0p4V5QAAAABJRU5ErkJggg=='
@@ -64,7 +64,11 @@ function setupTray() {
     {
       label: 'Sync All Terminals Now',
       click: () => {
-        void deskServer?.syncEngine.syncAll('manual').catch(() => {});
+        if (deskServer) {
+          void deskServer.syncEngine.syncAll('manual').catch(() => {});
+        } else {
+          void fetch(`${apiBaseUrl}/api/sync/all`, { method: 'POST' }).catch(() => {});
+        }
       },
     },
     { type: 'separator' },
@@ -123,7 +127,7 @@ app.whenReady().then(async () => {
   }
 
   registerIpc(apiBaseUrl, dataDir);
-  setupTray();
+  setupTray(apiBaseUrl);
   await createWindow(apiBaseUrl);
 
   app.on('activate', () => {

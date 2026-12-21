@@ -4,7 +4,13 @@ import type { SyncRunLog } from '@shared/types';
 import { deskApi } from '../api/client';
 import { Badge } from '../components/Badge';
 
-export function SyncHistoryPage({ refreshSignal }: { refreshSignal: number }) {
+export function SyncHistoryPage({
+  refreshSignal,
+  onNotify,
+}: {
+  refreshSignal: number;
+  onNotify: (tone: 'success' | 'error' | 'info', text: string) => void;
+}) {
   const [logs, setLogs] = useState<SyncRunLog[]>([]);
   const [expandedId, setExpandedId] = useState<number | null>(null);
   const [loading, setLoading] = useState(false);
@@ -14,6 +20,8 @@ export function SyncHistoryPage({ refreshSignal }: { refreshSignal: number }) {
     try {
       const res = await deskApi.listSyncLogs(80);
       setLogs(res.data);
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Failed to load sync history');
     } finally {
       setLoading(false);
     }

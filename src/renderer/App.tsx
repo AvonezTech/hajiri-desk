@@ -206,7 +206,7 @@ export function App() {
       <aside className="flex w-[232px] shrink-0 flex-col border-r border-[#DDE3EA] bg-[#FFFFFF]">
         <div className="flex items-center gap-2.5 border-b border-[#DDE3EA] px-4 py-4">
           <img
-            src="/avonez.svg"
+            src="./avonez.svg"
             alt="Avonez"
             className="h-8 w-auto shrink-0 object-contain"
           />
@@ -348,6 +348,7 @@ export function App() {
               refreshSignal={refreshSignal}
               busyAction={busyAction}
               onPushUnsynced={() => void handlePushUnsynced()}
+              onNotify={notify}
             />
           )}
 
@@ -356,10 +357,13 @@ export function App() {
               refreshSignal={refreshSignal}
               busyAction={busyAction}
               onPullDirectory={() => void handlePullDirectory()}
+              onNotify={notify}
             />
           )}
 
-          {activeTab === 'history' && <SyncHistoryPage refreshSignal={refreshSignal} />}
+          {activeTab === 'history' && (
+            <SyncHistoryPage refreshSignal={refreshSignal} onNotify={notify} />
+          )}
 
           {activeTab === 'settings' && (
             <SettingsPage
