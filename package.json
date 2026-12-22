@@ -25,7 +25,7 @@
     "lan-sync"
   ],
   "engines": {
-    "node": ">=18.0.0"
+    "node": ">=20.0.0"
   },
   "main": "dist-server/index.js",
   "bin": {
@@ -81,8 +81,8 @@
     "@types/supertest": "^6.0.2",
     "@vitejs/plugin-react": "^4.3.4",
     "concurrently": "^9.1.2",
-    "electron": "^34.2.0",
-    "electron-builder": "^25.1.8",
+    "electron": "^41.7.1",
+    "electron-builder": "^24.13.3",
     "lucide-react": "^0.475.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
@@ -92,7 +92,7 @@
     "tsx": "^4.19.2",
     "typescript": "^5.7.3",
     "vite": "^6.1.0",
-    "vitest": "^3.0.7",
+    "vitest": "^2.0.5",
     "wait-on": "^8.0.2"
   }
 }

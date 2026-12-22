@@ -32,7 +32,7 @@ any laptop, office PC, or Raspberry Pi on the same router:
 
 ## Installation & Quick Start
 
-Requires **Node.js 18+**. No native C++ toolchain or Python installation needed.
+Requires **Node.js 20+**. No native C++ toolchain or Python installation needed.
 
 ### Option 1 — One-line pairing from Hajiri Filament (recommended)
 
