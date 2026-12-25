@@ -338,7 +338,9 @@ describe('50-employee company scale & protocol stress tests', () => {
 
     // Verify full CSV export exports ALL 1,100 rows (no 1,000-row truncation!)
     const app = createExpressApp(db, engine);
-    const csvRes = await request(app).get('/api/attendance/export.csv').expect(200);
+    const agent = request.agent(app);
+    await agent.post('/api/auth/setup').send({ password: 'test-office-password' }).expect(200);
+    const csvRes = await agent.get('/api/attendance/export.csv').expect(200);
     const lines = csvRes.text.trim().split('\n');
     expect(lines).toHaveLength(1101); // 1 header + 1,100 punches
 

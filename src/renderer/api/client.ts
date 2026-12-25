@@ -39,6 +39,7 @@ export function getApiBase(): string {
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${getApiBase()}${path}`, {
     ...init,
+    credentials: 'include',
     headers: {
       'Content-Type': 'application/json',
       ...(init?.headers || {}),
@@ -56,6 +57,29 @@ export interface UserWithBiometrics extends ZkUser {
 }
 
 export const deskApi = {
+  downloadBackup: async () => {
+    const response = await fetch(`${getApiBase()}/api/backup`, { credentials: 'include' });
+    if (!response.ok) throw new Error('Could not download local backup.');
+    const blob = await response.blob();
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = `hajiri-desk-${new Date().toISOString().slice(0, 10)}.sqlite`;
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  },
+  importBackup: async (file: File) => {
+    const response = await fetch(`${getApiBase()}/api/backup/import`, {
+      method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/vnd.sqlite3' }, body: file,
+    });
+    const body = await response.json();
+    if (!response.ok) throw new Error(body.message || 'Could not import local backup.');
+    return body as { success: true; data: { users: number; fingerprints: number; devices: number; attendance: number } };
+  },
+  authStatus: () => requestJson<{ success: true; data: { setupRequired: boolean; authenticated: boolean } }>('/api/auth/status'),
+  authSetup: (password: string) => requestJson<{ success: true }>('/api/auth/setup', { method: 'POST', body: JSON.stringify({ password }) }),
+  authLogin: (password: string) => requestJson<{ success: true }>('/api/auth/login', { method: 'POST', body: JSON.stringify({ password }) }),
+  authLogout: () => requestJson<{ success: true }>('/api/auth/logout', { method: 'POST' }),
+  changePassword: (currentPassword: string, newPassword: string) => requestJson<{ success: true }>('/api/auth/change-password', { method: 'POST', body: JSON.stringify({ currentPassword, newPassword }) }),
   getStatus: () =>
     requestJson<{
       success: true;
@@ -88,6 +112,10 @@ export const deskApi = {
         scannedSubnets: string[];
         discoveredCount: number;
         adoptedDevices: DeviceRecord[];
+        importedDevices: number;
+        directory: { users: number; fingerprints: number };
+        syncResults: SyncRunLog[];
+        warnings: string[];
       };
     }>('/api/hajiri/pair', {
       method: 'POST',
@@ -103,6 +131,11 @@ export const deskApi = {
     requestJson<{ success: true; data: { users: number; fingerprints: number } }>(
       '/api/hajiri/pull-directory',
       { method: 'POST' }
+    ),
+
+  restoreFromHajiri: () =>
+    requestJson<{ success: true; data: { users: number; fingerprints: number; devices: number; attendance: number; alreadyLocal: number } }>(
+      '/api/hajiri/restore', { method: 'POST' }
     ),
 
   getLanSubnets: () =>
@@ -256,7 +289,7 @@ export const deskApi = {
   },
 
   subscribeEvents: (onEvent: (ev: SyncEvent) => void): (() => void) => {
-    const source = new EventSource(`${getApiBase()}/api/events`);
+    const source = new EventSource(`${getApiBase()}/api/events`, { withCredentials: true });
     source.onmessage = (msg) => {
       try {
         const parsed = JSON.parse(msg.data) as SyncEvent;

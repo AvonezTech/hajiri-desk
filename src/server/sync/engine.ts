@@ -396,11 +396,41 @@ export class SyncEngine extends EventEmitter {
 
   // ==================== Hajiri Server Sync Helpers ====================
 
+  private async requireScopedHajiri(hajiri: HajiriApiClient): Promise<void> {
+    const health = await hajiri.checkHealth();
+    if (!health.ok) throw new Error(health.error || 'Hajiri server is unavailable');
+    if (health.organization === null) {
+      throw new Error('Hajiri connection is not tied to a Filament organization. Pair with the code from that organization’s Devices screen.');
+    }
+  }
+
   async pullDevicesFromHajiri(): Promise<DeviceRecord[]> {
     const hajiri = this.hajiriFactory(this.db);
+    await this.requireScopedHajiri(hajiri);
     const remoteDevices = await hajiri.getDevices();
-    const synced: DeviceRecord[] = [];
+    const localDevices = this.db.listDevices();
+    const groups = new Map<string, typeof remoteDevices>();
     for (const remote of remoteDevices) {
+      const serial = remote.serial_number?.trim();
+      const key = serial ? `serial:${serial}` : `address:${remote.ip}:${remote.port}`;
+      const group = groups.get(key) ?? [];
+      group.push(remote);
+      groups.set(key, group);
+    }
+
+    const synced: DeviceRecord[] = [];
+    for (const group of groups.values()) {
+      const serial = group[0].serial_number?.trim();
+      const local = serial
+        ? localDevices.find((device) => device.serial_number === serial)
+        : undefined;
+      const usable = group.filter((device) => !/^\d{1,3}(?:\.\d{1,3}){3}:\d+$/.test(device.ip));
+      const candidates = usable.length > 0 ? usable : group;
+      const remote = candidates.find((device) => device.id === local?.remote_id) ??
+        [...candidates].sort((a, b) =>
+          Date.parse(b.last_synced_at ?? '') - Date.parse(a.last_synced_at ?? '') ||
+          (a.id ?? 0) - (b.id ?? 0)
+        )[0];
       const saved = this.db.upsertDevice({
         remote_id: remote.id ?? null,
         name: remote.name || `Terminal ${remote.ip}`,
@@ -532,6 +562,7 @@ export class SyncEngine extends EventEmitter {
 
   async pullDirectoryFromHajiri(): Promise<{ users: number; fingerprints: number }> {
     const hajiri = this.hajiriFactory(this.db);
+    await this.requireScopedHajiri(hajiri);
     const [remoteUsers, remoteFingerprints] = await Promise.all([
       hajiri.getUsers(),
       hajiri.getFingerprints(),
@@ -539,6 +570,34 @@ export class SyncEngine extends EventEmitter {
     const userCount = this.db.upsertUsers(remoteUsers);
     const fpCount = this.db.upsertFingerprints(remoteFingerprints, true);
     return { users: userCount, fingerprints: fpCount };
+  }
+
+  async restoreFromHajiri(): Promise<{ users: number; fingerprints: number; devices: number; attendance: number; alreadyLocal: number }> {
+    const hajiri = this.hajiriFactory(this.db);
+    await this.requireScopedHajiri(hajiri);
+    const directory = await this.pullDirectoryFromHajiri();
+    const devices = await this.pullDevicesFromHajiri();
+    let attendance = 0;
+    let alreadyLocal = 0;
+    for (let page = 1; ; page++) {
+      const response = await hajiri.getAttendanceRecords({ page, perPage: 500 });
+      if (!Array.isArray(response.data)) throw new Error('Invalid attendance response from Hajiri');
+      const result = this.db.insertAttendanceBatch(response.data.map((record) => ({
+        device_id: devices.find((device) => device.remote_id === record.device_id)?.id ?? null,
+        device_remote_id: record.device_id ?? null,
+        device_serial: record.device_serial ?? null,
+        uid: 0,
+        user_id: String(record.user_id),
+        timestamp: record.timestamp,
+        status: Number(record.status),
+        punch: Number(record.punch),
+        synced: true,
+      })));
+      attendance += result.inserted;
+      alreadyLocal += result.duplicates;
+      if (page >= (response.meta?.last_page ?? 1) || response.data.length === 0) break;
+    }
+    return { ...directory, devices: devices.length, attendance, alreadyLocal };
   }
 
   pushUnsyncedToHajiri(deviceId?: number): Promise<{
@@ -565,6 +624,7 @@ export class SyncEngine extends EventEmitter {
     pushedFingerprints: number;
   }> {
     const hajiri = this.hajiriFactory(this.db);
+    await this.requireScopedHajiri(hajiri);
     const unsynced = this.db.getUnsyncedAttendance(deviceId);
 
     let pushedPunches = 0;
@@ -755,6 +815,7 @@ export class SyncEngine extends EventEmitter {
 
           try {
             const hajiri = this.hajiriFactory(this.db);
+            await this.requireScopedHajiri(hajiri);
             device = await this.reconcileDeviceWithHajiri(device, info, hajiri);
 
             const pushResult = await this.pushUnsyncedToHajiri(device.id);

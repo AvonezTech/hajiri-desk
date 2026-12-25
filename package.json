@@ -46,9 +46,9 @@
     "access": "public"
   },
   "scripts": {
-    "dev": "concurrently -k -n server,vite,electron -c cyan,magenta,green \"npm run dev:server\" \"npm run dev:vite\" \"wait-on tcp:5173 tcp:4377 && npm run dev:electron\"",
+    "dev": "concurrently -k -n server,vite,electron -c cyan,magenta,green \"npm run dev:server\" \"npm run dev:vite\" \"wait-on tcp:127.0.0.1:5173 tcp:127.0.0.1:4377 && npm run dev:electron\"",
     "dev:server": "tsx watch src/server/cli.ts --headless",
-    "dev:vite": "vite --port 5173 --strictPort",
+    "dev:vite": "vite --host 127.0.0.1 --port 5173 --strictPort",
     "dev:electron": "npm run build:electron && NODE_ENV=development ELECTRON_START_URL=http://127.0.0.1:5173 electron dist-electron/main.js",
     "dev:web": "concurrently -k -n server,vite -c cyan,magenta \"npm run dev:server\" \"npm run dev:vite\"",
     "build:renderer": "vite build",

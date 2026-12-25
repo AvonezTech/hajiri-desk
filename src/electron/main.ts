@@ -28,8 +28,7 @@ async function createWindow(apiBaseUrl: string) {
   if (isDev && process.env.ELECTRON_START_URL) {
     await mainWindow.loadURL(process.env.ELECTRON_START_URL);
   } else {
-    const rendererHtml = path.join(__dirname, '..', 'dist-renderer', 'index.html');
-    await mainWindow.loadFile(rendererHtml);
+    await mainWindow.loadURL(apiBaseUrl);
   }
 
   mainWindow.on('close', (event) => {

@@ -263,6 +263,7 @@ export interface HajiriHealthResponse {
   service?: string;
   serverTime?: string;
   authEnabled?: boolean;
+  organization?: { id: number; name: string; slug: string } | null;
   counts?: {
     devices: number;
     users: number;

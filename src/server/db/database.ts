@@ -1,4 +1,6 @@
 import fs from 'node:fs';
+import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import { isIP } from 'node:net';
 import path from 'node:path';
 import initSqlJs, { type Database, type SqlJsStatic } from 'sql.js';
 import {
@@ -13,6 +15,18 @@ import {
 } from '../../shared/types';
 
 let sqlModulePromise: Promise<SqlJsStatic> | null = null;
+
+function normalizeDeviceAddress(ip: string, port?: number): { ip: string; port?: number } {
+  const trimmed = ip.trim();
+  const match = /^(.*):(\d{1,5})$/.exec(trimmed);
+  if (match && isIP(match[1]) === 4) {
+    const embeddedPort = Number(match[2]);
+    if (embeddedPort >= 1 && embeddedPort <= 65535) {
+      return { ip: match[1], port: port ?? embeddedPort };
+    }
+  }
+  return { ip: trimmed, port };
+}
 
 function locateWasmFile(file: string): string {
   // Handle packaged Electron asarUnpack first
@@ -125,6 +139,12 @@ export class LocalDatabase {
         value TEXT NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS local_auth (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        salt TEXT NOT NULL,
+        password_hash TEXT NOT NULL
+      );
+
       CREATE TABLE IF NOT EXISTS devices (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         remote_id INTEGER,
@@ -235,6 +255,55 @@ export class LocalDatabase {
     this.db.close();
   }
 
+  exportBackup(): Buffer {
+    return Buffer.from(this.db.export());
+  }
+
+  async importBackup(data: Buffer): Promise<{ users: number; fingerprints: number; devices: number; attendance: number }> {
+    const SQL = await getSqlJs();
+    let backup: Database;
+    try { backup = new SQL.Database(data); }
+    catch { throw new Error('This is not a valid Hajiri Desk backup.'); }
+    const read = (table: string): Array<Record<string, unknown>> => {
+      const stmt = backup.prepare(`SELECT * FROM ${table}`);
+      const rows: Array<Record<string, unknown>> = [];
+      while (stmt.step()) rows.push(stmt.getAsObject());
+      stmt.free();
+      return rows;
+    };
+    try {
+      const settings = read('settings');
+      const devices = read('devices');
+      const users = read('users');
+      const fingerprints = read('fingerprints');
+      const attendance = read('attendance_records');
+      const backupSettings = Object.fromEntries(settings.map((row) => [String(row.key), JSON.parse(String(row.value))])) as Partial<AppSettings>;
+      const current = this.getSettings();
+      if (current.hajiriApiKey && backupSettings.hajiriApiKey && current.hajiriApiKey !== backupSettings.hajiriApiKey) {
+        throw new Error('This backup belongs to a different Hajiri connection.');
+      }
+      if (!current.hajiriApiKey) this.updateSettings(backupSettings);
+      const localIds = new Map<number, number>();
+      for (const row of devices) {
+        const saved = this.upsertDevice(row as unknown as DeviceInput);
+        localIds.set(Number(row.id), saved.id);
+      }
+      this.upsertUsers(users.map((row) => ({ ...row, is_active: Boolean(row.is_active) })) as unknown as ZkUser[]);
+      this.upsertFingerprints(fingerprints as unknown as ZkFingerprint[]);
+      const result = this.insertAttendanceBatch(attendance.map((row) => ({
+        device_id: row.device_id == null ? null : localIds.get(Number(row.device_id)) ?? null,
+        device_remote_id: row.device_remote_id == null ? null : Number(row.device_remote_id),
+        device_serial: row.device_serial == null ? null : String(row.device_serial),
+        uid: Number(row.uid), user_id: String(row.user_id), timestamp: String(row.timestamp),
+        status: Number(row.status), punch: Number(row.punch), synced: Boolean(row.synced),
+      })));
+      return { users: users.length, fingerprints: fingerprints.length, devices: devices.length, attendance: result.inserted };
+    } catch (error) {
+      if (error instanceof Error && /different Hajiri connection/.test(error.message)) throw error;
+      throw new Error(`Cannot import this Hajiri Desk backup: ${error instanceof Error ? error.message : String(error)}`);
+    } finally { backup.close(); }
+  }
+
   private queryAll<T extends Record<string, unknown>>(sql: string, params: unknown[] = []): T[] {
     const stmt = this.db.prepare(sql);
     stmt.bind(params as (string | number | Uint8Array | null)[]);
@@ -263,6 +332,28 @@ export class LocalDatabase {
   }
 
   // ==================== Settings ====================
+
+  hasLocalPassword(): boolean {
+    return this.queryOne<{ id: number }>('SELECT id FROM local_auth WHERE id = 1') !== null;
+  }
+
+  setLocalPassword(password: string): void {
+    if (password.length < 12 || password.length > 256) {
+      throw new Error('Use a password between 12 and 256 characters.');
+    }
+    const salt = randomBytes(32).toString('hex');
+    const hash = scryptSync(password, salt, 64).toString('hex');
+    this.exec('INSERT INTO local_auth (id, salt, password_hash) VALUES (1, ?, ?) ON CONFLICT(id) DO UPDATE SET salt = excluded.salt, password_hash = excluded.password_hash', [salt, hash]);
+    this.persist();
+  }
+
+  verifyLocalPassword(password: string): boolean {
+    const row = this.queryOne<{ salt: string; password_hash: string }>('SELECT salt, password_hash FROM local_auth WHERE id = 1');
+    if (!row || typeof password !== 'string' || password.length > 256) return false;
+    const expected = Buffer.from(row.password_hash, 'hex');
+    const actual = scryptSync(password, row.salt, expected.length);
+    return timingSafeEqual(expected, actual);
+  }
 
   getSettings(): AppSettings {
     const rows = this.queryAll<{ key: string; value: string }>('SELECT key, value FROM settings');
@@ -359,7 +450,7 @@ export class LocalDatabase {
   }
 
   upsertDevice(input: DeviceInput): DeviceRecord {
-    const trimmedIp = input.ip.trim();
+    const { ip: trimmedIp, port } = normalizeDeviceAddress(input.ip, input.port);
     // Match by remote_id -> serial_number -> ip so router DHCP IP changes update cleanly without duplicates
     const existing =
       (input.remote_id ? this.getDeviceByRemoteId(input.remote_id) : null) ??
@@ -399,7 +490,7 @@ export class LocalDatabase {
           input.name?.trim() || existing.name,
           input.serial_number ?? null,
           trimmedIp,
-          input.port ?? existing.port,
+          port ?? existing.port,
           input.timeout ?? existing.timeout,
           input.password ?? existing.password,
           (input.force_udp ?? existing.force_udp) ? 1 : 0,
@@ -424,7 +515,7 @@ export class LocalDatabase {
         input.name?.trim() || `Terminal ${trimmedIp}`,
         input.serial_number ?? null,
         trimmedIp,
-        input.port ?? 4370,
+        port ?? 4370,
         input.timeout ?? 15,
         input.password ?? 0,
         input.force_udp ? 1 : 0,
@@ -451,7 +542,10 @@ export class LocalDatabase {
     const existing = this.getDeviceById(id);
     if (!existing) return null;
     const now = new Date().toISOString();
-    const nextIp = patch.ip !== undefined ? patch.ip.trim() : existing.ip;
+    const address = patch.ip !== undefined
+      ? normalizeDeviceAddress(patch.ip, patch.port ?? existing.port)
+      : { ip: existing.ip, port: patch.port ?? existing.port };
+    const nextIp = address.ip;
     const nextSimulated =
       patch.is_simulated !== undefined
         ? patch.is_simulated
@@ -483,7 +577,7 @@ export class LocalDatabase {
         patch.name !== undefined ? patch.name.trim() : existing.name,
         patch.serial_number !== undefined ? patch.serial_number : existing.serial_number,
         nextIp,
-        patch.port !== undefined ? patch.port : existing.port,
+        address.port,
         patch.timeout !== undefined ? patch.timeout : existing.timeout,
         patch.password !== undefined ? patch.password : existing.password,
         (patch.force_udp !== undefined ? patch.force_udp : existing.force_udp) ? 1 : 0,

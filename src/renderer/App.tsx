@@ -55,6 +55,10 @@ const PAGE_TITLES: Record<NavTab, string> = {
 };
 
 export function App() {
+  const [auth, setAuth] = useState<{ setupRequired: boolean; authenticated: boolean } | null>(null);
+  const [password, setPassword] = useState('');
+  const [authError, setAuthError] = useState('');
+  const [authBusy, setAuthBusy] = useState(false);
   const [activeTab, setActiveTab] = useState<NavTab>('overview');
   const [stats, setStats] = useState<OverviewStats | null>(null);
   const [dbPath, setDbPath] = useState<string | null>(null);
@@ -75,6 +79,26 @@ export function App() {
       setToast((curr) => (curr?.id === id ? null : curr));
     }, 5200);
   }, []);
+
+  useEffect(() => {
+    void deskApi.authStatus().then((res) => setAuth(res.data)).catch((err) => setAuthError(err instanceof Error ? err.message : String(err)));
+  }, []);
+
+  const submitAuth = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setAuthBusy(true);
+    setAuthError('');
+    try {
+      if (auth?.setupRequired) await deskApi.authSetup(password);
+      else await deskApi.authLogin(password);
+      setPassword('');
+      setAuth({ setupRequired: false, authenticated: true });
+    } catch (error) {
+      setAuthError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setAuthBusy(false);
+    }
+  };
 
   const refreshCore = useCallback(async () => {
     try {
@@ -105,15 +129,17 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    if (!auth?.authenticated) return;
     void refreshCore();
     void refreshHealth();
     const interval = window.setInterval(() => {
       void refreshCore();
     }, 20000);
     return () => window.clearInterval(interval);
-  }, [refreshCore, refreshHealth]);
+  }, [auth?.authenticated, refreshCore, refreshHealth]);
 
   useEffect(() => {
+    if (!auth?.authenticated) return;
     const unsubscribe = deskApi.subscribeEvents((ev) => {
       setLiveEvents((prev) => [ev, ...prev].slice(0, 60));
       if (
@@ -126,7 +152,7 @@ export function App() {
       }
     });
     return unsubscribe;
-  }, [refreshCore]);
+  }, [auth?.authenticated, refreshCore]);
 
   const handleSyncAll = async () => {
     setBusyAction('sync-all');
@@ -199,6 +225,18 @@ export function App() {
       setBusyAction(null);
     }
   };
+
+  if (!auth?.authenticated) {
+    return <div className="flex h-full items-center justify-center bg-[#F3F5F7] p-6">
+      <form onSubmit={(event) => void submitAuth(event)} className="panel w-full max-w-sm space-y-4 p-7">
+        <h1 className="text-xl font-semibold text-[#14212E]">Hajiri Desk</h1>
+        <p className="text-sm text-[#556677]">{auth?.setupRequired ? 'Create a password for this office computer (at least 12 characters).' : 'Enter the password for this office computer.'}</p>
+        <input className="field-input w-full" type="password" autoComplete={auth?.setupRequired ? 'new-password' : 'current-password'} value={password} onChange={(event) => setPassword(event.target.value)} placeholder="Desk password" required />
+        {authError && <p className="text-sm text-red-700">{authError}</p>}
+        <button className="btn-primary w-full justify-center" disabled={authBusy || !auth}>{authBusy ? 'Please wait...' : auth?.setupRequired ? 'Set password' : 'Sign in'}</button>
+      </form>
+    </div>;
+  }
 
   return (
     <div className="flex h-full overflow-hidden bg-[#F3F5F7]">
@@ -294,6 +332,7 @@ export function App() {
           </div>
 
           <div className="flex items-center gap-2.5">
+            <button type="button" className="btn-secondary" onClick={() => void deskApi.authLogout().then(() => setAuth({ setupRequired: false, authenticated: false }))}>Sign out</button>
             <button
               type="button"
               onClick={handleSyncAll}

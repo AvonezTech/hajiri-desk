@@ -10,11 +10,14 @@ describe('Hajiri Desk Express API', () => {
   let db: LocalDatabase;
   let engine: SyncEngine;
   let app: Express;
+  let agent: ReturnType<typeof request.agent>;
 
   beforeEach(async () => {
     db = await LocalDatabase.open(null);
     engine = new SyncEngine(db);
     app = createExpressApp(db, engine);
+    agent = request.agent(app);
+    await agent.post('/api/auth/setup').send({ password: 'test-office-password' }).expect(200);
   });
 
   afterEach(async () => {
@@ -22,12 +25,22 @@ describe('Hajiri Desk Express API', () => {
     db.close();
   });
 
+  it('requires a Desk password and expires access on sign out', async () => {
+    await request(app).get('/api/settings').expect(401);
+    await agent.post('/api/auth/login').send({ password: 'wrong-password' }).expect(401);
+    await agent.get('/api/settings').expect(200);
+    await agent.post('/api/auth/logout').expect(200);
+    await agent.get('/api/settings').expect(401);
+    await agent.post('/api/auth/login').send({ password: 'test-office-password' }).expect(200);
+    await agent.get('/api/settings').expect(200);
+  });
+
   it('returns overview status and manages settings', async () => {
-    const status = await request(app).get('/api/status').expect(200);
+    const status = await agent.get('/api/status').expect(200);
     expect(status.body.success).toBe(true);
     expect(status.body.data.totalDevices).toBe(0);
 
-    const updated = await request(app)
+    const updated = await agent
       .put('/api/settings')
       .send({ hajiriBaseUrl: 'https://hajiri.test', autoSyncIntervalMinutes: 15 })
       .expect(200);
@@ -35,7 +48,7 @@ describe('Hajiri Desk Express API', () => {
   });
 
   it('creates a simulator terminal, inspects hardware info, pulls punches, and exports CSV', async () => {
-    const created = await request(app)
+    const created = await agent
       .post('/api/devices')
       .send({
         name: 'Reception K20 Pro',
@@ -47,21 +60,21 @@ describe('Hajiri Desk Express API', () => {
 
     const deviceId = created.body.data.id;
 
-    const infoRes = await request(app).post(`/api/devices/${deviceId}/test`).expect(200);
+    const infoRes = await agent.post(`/api/devices/${deviceId}/test`).expect(200);
     expect(infoRes.body.data.protocol).toBe('simulated');
     expect(infoRes.body.data.attendanceCount).toBeGreaterThanOrEqual(3);
 
-    const syncRes = await request(app)
+    const syncRes = await agent
       .post(`/api/devices/${deviceId}/sync`)
       .send({ pullOnly: true })
       .expect(200);
     expect(syncRes.body.data.status).toBe('success');
     expect(syncRes.body.data.pulled_punches).toBeGreaterThanOrEqual(3);
 
-    const listRes = await request(app).get('/api/attendance').expect(200);
+    const listRes = await agent.get('/api/attendance').expect(200);
     expect(listRes.body.total).toBeGreaterThanOrEqual(3);
 
-    const csvRes = await request(app).get('/api/attendance/export.csv').expect(200);
+    const csvRes = await agent.get('/api/attendance/export.csv').expect(200);
     expect(csvRes.headers['content-type']).toContain('text/csv');
     expect(csvRes.text).toContain('Employee ID,Employee Name,Timestamp');
   });

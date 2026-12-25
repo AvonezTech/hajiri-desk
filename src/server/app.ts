@@ -1,7 +1,7 @@
 import fs from 'node:fs';
+import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import express, { type Express, type Request, type Response } from 'express';
-import cors from 'cors';
 import type { LocalDatabase } from './db/database';
 import { HajiriApiClient } from './hajiri/client';
 import { parsePairingCode } from './hajiri/pairing';
@@ -19,6 +19,7 @@ import {
   type DeviceInput,
   type OverviewStats,
   type SyncEvent,
+  type SyncRunLog,
 } from '../shared/types';
 
 export interface ServerContext {
@@ -33,8 +34,126 @@ export function createExpressApp(
   options: { staticDir?: string } = {}
 ): Express {
   const app = express();
-  app.use(cors());
   app.use(express.json({ limit: '10mb' }));
+
+  const sessions = new Map<string, number>();
+  const loginAttempts = new Map<string, { count: number; until: number }>();
+  const cookieName = 'hajiri_desk_session';
+  const getSession = (req: Request): string | null => {
+    const cookie = req.headers.cookie?.split(';').map((part) => part.trim()).find((part) => part.startsWith(`${cookieName}=`));
+    const token = cookie?.slice(cookieName.length + 1);
+    if (!token || (sessions.get(token) ?? 0) < Date.now()) return null;
+    return token;
+  };
+  const issueSession = (res: Response) => {
+    const token = randomBytes(32).toString('hex');
+    sessions.set(token, Date.now() + 8 * 60 * 60 * 1000);
+    res.setHeader('Set-Cookie', `${cookieName}=${token}; HttpOnly; SameSite=Strict; Path=/api; Max-Age=28800`);
+  };
+
+  app.use('/api', (req, res, next) => {
+    const origin = req.headers.origin;
+    const devOrigin = origin === 'http://127.0.0.1:5173' || origin === 'http://localhost:5173';
+    if (origin && origin !== `${req.protocol}://${req.get('host')}` && !devOrigin) {
+      res.status(403).json({ success: false, message: 'Cross-origin requests are not allowed.' });
+      return;
+    }
+    if (devOrigin) {
+      res.setHeader('Access-Control-Allow-Origin', origin!);
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+      res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
+      if (req.method === 'OPTIONS') { res.sendStatus(204); return; }
+    }
+    next();
+  });
+
+  app.get('/api/auth/status', (req, res) => {
+    res.json({ success: true, data: { setupRequired: !db.hasLocalPassword(), authenticated: Boolean(getSession(req)) } });
+  });
+
+  app.post('/api/auth/setup', (req, res) => {
+    if (db.hasLocalPassword()) {
+      res.status(409).json({ success: false, message: 'Desk password is already configured.' });
+      return;
+    }
+    const address = req.socket.remoteAddress ?? '';
+    if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(address)) {
+      res.status(403).json({ success: false, message: 'Initial setup must be done on this computer.' });
+      return;
+    }
+    try {
+      db.setLocalPassword(String(req.body?.password ?? ''));
+      issueSession(res);
+      res.json({ success: true });
+    } catch (error) {
+      res.status(422).json({ success: false, message: error instanceof Error ? error.message : String(error) });
+    }
+  });
+
+  app.post('/api/auth/login', (req, res) => {
+    const address = req.socket.remoteAddress ?? 'unknown';
+    const attempt = loginAttempts.get(address);
+    if (attempt && attempt.count >= 5 && attempt.until > Date.now()) {
+      res.status(429).json({ success: false, message: 'Too many attempts. Try again in 15 minutes.' });
+      return;
+    }
+    if (!db.verifyLocalPassword(String(req.body?.password ?? ''))) {
+      loginAttempts.set(address, { count: (attempt?.until ?? 0) > Date.now() ? attempt!.count + 1 : 1, until: Date.now() + 15 * 60 * 1000 });
+      res.status(401).json({ success: false, message: 'Incorrect Desk password.' });
+      return;
+    }
+    loginAttempts.delete(address);
+    issueSession(res);
+    res.json({ success: true });
+  });
+
+  app.use('/api', (req, res, next) => {
+    if (!getSession(req)) {
+      res.status(401).json({ success: false, message: 'Sign in to Hajiri Desk first.' });
+      return;
+    }
+    next();
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    const token = getSession(req);
+    if (token) sessions.delete(token);
+    res.setHeader('Set-Cookie', `${cookieName}=; HttpOnly; SameSite=Strict; Path=/api; Max-Age=0`);
+    res.json({ success: true });
+  });
+
+  app.post('/api/auth/change-password', (req, res) => {
+    if (!db.verifyLocalPassword(String(req.body?.currentPassword ?? ''))) {
+      res.status(401).json({ success: false, message: 'Current password is incorrect.' });
+      return;
+    }
+    try {
+      db.setLocalPassword(String(req.body?.newPassword ?? ''));
+      sessions.clear();
+      issueSession(res);
+      res.json({ success: true });
+    } catch (error) {
+      res.status(422).json({ success: false, message: error instanceof Error ? error.message : String(error) });
+    }
+  });
+
+  app.get('/api/backup', (_req, res) => {
+    res.setHeader('Content-Type', 'application/vnd.sqlite3');
+    res.setHeader('Content-Disposition', `attachment; filename="hajiri-desk-${new Date().toISOString().slice(0, 10)}.sqlite"`);
+    res.send(db.exportBackup());
+  });
+
+  app.post('/api/backup/import', express.raw({ type: 'application/vnd.sqlite3', limit: '100mb' }), async (req, res) => {
+    try {
+      if (!Buffer.isBuffer(req.body)) throw new Error('Choose a Hajiri Desk .sqlite backup file.');
+      const result = await db.importBackup(req.body);
+      syncEngine.configureScheduler();
+      res.json({ success: true, data: result });
+    } catch (error) {
+      res.status(422).json({ success: false, message: error instanceof Error ? error.message : String(error) });
+    }
+  });
 
   const wrap =
     (handler: (req: Request, res: Response) => Promise<void> | void) =>
@@ -161,6 +280,13 @@ export function createExpressApp(
         });
         return;
       }
+      if (health.organization === null) {
+        res.status(422).json({
+          success: false,
+          message: 'This pairing code is not tied to a Filament organization. Copy the code from that organization’s Devices → Connect Hajiri Desk screen.',
+        });
+        return;
+      }
 
       const updatedSettings = db.updateSettings({
         ...candidateSettings,
@@ -170,10 +296,12 @@ export function createExpressApp(
       syncEngine.configureScheduler();
 
       // Pull existing configured devices from Hajiri
+      let importedDevices = 0;
+      const warnings: string[] = [];
       try {
-        await syncEngine.pullDevicesFromHajiri();
-      } catch {
-        // Continue even if remote devices list is empty
+        importedDevices = (await syncEngine.pullDevicesFromHajiri()).length;
+      } catch (error) {
+        warnings.push(`Could not import terminals from Hajiri: ${error instanceof Error ? error.message : String(error)}`);
       }
 
       let scannedSubnets: string[] = [];
@@ -221,8 +349,24 @@ export function createExpressApp(
             });
             adoptedDevices.push(saved);
           }
-        } catch {
-          // LAN scan is best-effort
+        } catch (error) {
+          warnings.push(`LAN scan failed: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+
+      let directory = { users: 0, fingerprints: 0 };
+      try {
+        directory = await syncEngine.pullDirectoryFromHajiri();
+      } catch (error) {
+        warnings.push(`Could not import employees from Hajiri: ${error instanceof Error ? error.message : String(error)}`);
+      }
+
+      let syncResults: SyncRunLog[] = [];
+      if (body.autoSyncNow !== false) {
+        try {
+          syncResults = await syncEngine.syncAll('manual');
+        } catch (error) {
+          warnings.push(`Initial sync failed: ${error instanceof Error ? error.message : String(error)}`);
         }
       }
 
@@ -234,6 +378,10 @@ export function createExpressApp(
           scannedSubnets,
           discoveredCount,
           adoptedDevices,
+          importedDevices,
+          directory,
+          syncResults,
+          warnings,
         },
       });
     })
@@ -252,6 +400,14 @@ export function createExpressApp(
     wrap(async (_req, res) => {
       const counts = await syncEngine.pullDirectoryFromHajiri();
       res.json({ success: true, data: counts });
+    })
+  );
+
+  app.post(
+    '/api/hajiri/restore',
+    wrap(async (_req, res) => {
+      const result = await syncEngine.restoreFromHajiri();
+      res.json({ success: true, data: result });
     })
   );
 

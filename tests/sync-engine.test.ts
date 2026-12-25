@@ -1,12 +1,16 @@
 import http from 'node:http';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import request from 'supertest';
+import { createExpressApp } from '../src/server/app';
 import { LocalDatabase } from '../src/server/db/database';
+import { buildPairingCode } from '../src/server/hajiri/pairing';
 import { SyncEngine } from '../src/server/sync/engine';
 import { injectSimulatedPunch } from '../src/server/zkteco';
 
 function startMockHajiriServer() {
   const receivedAttendance: Array<Record<string, unknown>> = [];
   const receivedFingerprints: Array<Record<string, unknown>> = [];
+  const remoteDevices: Array<Record<string, unknown>> = [];
 
   const server = http.createServer((req, res) => {
     const chunks: Buffer[] = [];
@@ -22,6 +26,9 @@ function startMockHajiriServer() {
             success: true,
             service: 'Hajiri Mock',
             status: 'ok',
+            organization: req.headers['x-api-key']
+              ? { id: 5, name: 'Test Company', slug: 'test-company' }
+              : null,
             counts: { devices: 1, users: 2, fingerprints: 0, attendance_records: receivedAttendance.length },
           })
         );
@@ -29,7 +36,7 @@ function startMockHajiriServer() {
       }
 
       if (req.url === '/api/devices' && req.method === 'GET') {
-        res.end(JSON.stringify({ success: true, data: [] }));
+        res.end(JSON.stringify({ success: true, data: remoteDevices }));
         return;
       }
 
@@ -91,6 +98,7 @@ function startMockHajiriServer() {
     url: string;
     receivedAttendance: Array<Record<string, unknown>>;
     receivedFingerprints: Array<Record<string, unknown>>;
+    remoteDevices: Array<Record<string, unknown>>;
     close: () => Promise<void>;
   }>((resolve) => {
     server.listen(0, '127.0.0.1', () => {
@@ -100,6 +108,7 @@ function startMockHajiriServer() {
         url: `http://127.0.0.1:${port}`,
         receivedAttendance,
         receivedFingerprints,
+        remoteDevices,
         close: () => new Promise<void>((done) => server.close(() => done())),
       });
     });
@@ -109,12 +118,14 @@ function startMockHajiriServer() {
 describe('Safe Incremental SyncEngine', () => {
   let db: LocalDatabase;
   let mockServer: Awaited<ReturnType<typeof startMockHajiriServer>>;
+  let setupEngine: SyncEngine | null = null;
 
   beforeEach(async () => {
     db = await LocalDatabase.open(null);
     mockServer = await startMockHajiriServer();
     db.updateSettings({
       hajiriBaseUrl: mockServer.url,
+      hajiriApiKey: 'test-company-key',
       pullDevicesFromServer: false,
       syncDeviceClock: true,
       clockDriftThresholdSeconds: 30,
@@ -124,6 +135,8 @@ describe('Safe Incremental SyncEngine', () => {
   });
 
   afterEach(async () => {
+    await setupEngine?.shutdown();
+    setupEngine = null;
     db.close();
     await mockServer.close();
   });
@@ -212,6 +225,108 @@ describe('Safe Incremental SyncEngine', () => {
     const recovered = db.getSyncLog(stuck.id);
     expect(recovered?.status).toBe('failed');
     expect(recovered?.finished_at).not.toBeNull();
+  });
+
+  it('normalizes an imported terminal address that includes its port', () => {
+    const stale = db.upsertDevice({
+      remote_id: 89,
+      name: 'K40',
+      ip: '192.168.1.201:4370',
+      port: 4370,
+    });
+
+    expect(stale.ip).toBe('192.168.1.201');
+    expect(stale.port).toBe(4370);
+
+    const refreshed = db.upsertDevice({
+      remote_id: 89,
+      name: 'K40',
+      ip: '192.168.1.201:4370',
+      port: 4370,
+    });
+    expect(refreshed.id).toBe(stale.id);
+    expect(db.listDevices()).toHaveLength(1);
+
+    const edited = db.updateDevice(stale.id, { ip: '192.168.1.202:4370' });
+    expect(edited?.ip).toBe('192.168.1.202');
+    expect(edited?.port).toBe(4370);
+  });
+
+  it('keeps one local mapping when Hajiri returns duplicate records for a serial', async () => {
+    mockServer.remoteDevices.push(
+      { id: 1, name: 'K40 old', serial_number: 'K40-123', ip: '192.168.1.201', port: 4370, last_synced_at: '2026-12-23T09:00:00Z' },
+      { id: 89, name: 'K40 current', serial_number: 'K40-123', ip: '192.168.1.201', port: 4370, last_synced_at: '2026-12-23T10:00:00Z' },
+      { id: 105, name: 'K40 malformed', serial_number: 'K40-123', ip: '192.168.1.201:4370', port: 4370, last_synced_at: null },
+    );
+
+    const engine = new SyncEngine(db);
+    const first = await engine.pullDevicesFromHajiri();
+    const second = await engine.pullDevicesFromHajiri();
+
+    expect(first).toHaveLength(1);
+    expect(second).toHaveLength(1);
+    expect(db.listDevices()).toHaveLength(1);
+    expect(db.listDevices()[0]).toMatchObject({ remote_id: 89, ip: '192.168.1.201', port: 4370 });
+  });
+
+  it('pairs, imports the directory, and performs the first sync in one setup request', async () => {
+    mockServer.remoteDevices.push({
+      id: 12,
+      name: 'Test terminal',
+      serial_number: 'TEST-12',
+      ip: `sim://setup-${Date.now()}`,
+      port: 4370,
+    });
+    setupEngine = new SyncEngine(db);
+    const app = createExpressApp(db, setupEngine);
+    const agent = request.agent(app);
+    await agent.post('/api/auth/setup').send({ password: 'test-office-password' }).expect(200);
+    const code = buildPairingCode({ url: mockServer.url, key: 'test-company-key', autoSync: true });
+
+    const response = await agent
+      .post('/api/hajiri/pair')
+      .send({ code, autoScan: false })
+      .expect(200);
+
+    expect(response.body.data.importedDevices).toBe(1);
+    expect(response.body.data.directory.users).toBe(3);
+    expect(response.body.data.syncResults).toHaveLength(1);
+    expect(response.body.data.syncResults[0].status).toBe('success');
+    expect(db.listDevices()).toHaveLength(1);
+    expect(db.getSettings().autoSyncEnabled).toBe(true);
+  });
+
+  it('refuses an unscoped setup code before importing data', async () => {
+    setupEngine = new SyncEngine(db);
+    const app = createExpressApp(db, setupEngine);
+    const agent = request.agent(app);
+    await agent.post('/api/auth/setup').send({ password: 'test-office-password' }).expect(200);
+    const code = buildPairingCode({ url: mockServer.url });
+
+    const response = await agent
+      .post('/api/hajiri/pair')
+      .send({ code, autoScan: false })
+      .expect(422);
+
+    expect(response.body.message).toMatch(/organization/i);
+    expect(db.listDevices()).toHaveLength(0);
+    expect(db.getSettings().autoSyncEnabled).toBe(false);
+  });
+
+  it('stages punches locally but does not upload to an unscoped Hajiri API', async () => {
+    db.updateSettings({ hajiriApiKey: '' });
+    const device = db.upsertDevice({
+      name: 'Unscoped test terminal',
+      ip: `sim://unscoped-${Date.now()}`,
+      is_simulated: true,
+    });
+
+    const result = await new SyncEngine(db).syncDevice(device.id, 'manual');
+
+    expect(result.status).toBe('partial');
+    expect(result.message).toMatch(/organization/i);
+    expect(db.getUnsyncedAttendance().length).toBeGreaterThan(0);
+    expect(mockServer.receivedAttendance).toHaveLength(0);
   });
 
   it('cleanly pauses and resumes live monitor around a device sync without lock collision', async () => {

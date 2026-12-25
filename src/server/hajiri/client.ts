@@ -190,6 +190,7 @@ export class HajiriApiClient {
         service?: string;
         server_time?: string;
         auth_enabled?: boolean;
+        organization?: HajiriHealthResponse['organization'];
         counts?: HajiriHealthResponse['counts'];
       }>('GET', '/api/health', undefined, 0);
       return {
@@ -198,6 +199,7 @@ export class HajiriApiClient {
         service: res.service,
         serverTime: res.server_time,
         authEnabled: res.auth_enabled,
+        organization: res.organization,
         counts: res.counts,
       };
     } catch (err) {

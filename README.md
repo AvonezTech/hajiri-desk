@@ -32,6 +32,14 @@ any laptop, office PC, or Raspberry Pi on the same router:
 
 ## Installation & Quick Start
 
+On first launch, create a separate Hajiri Desk password (at least 12 characters). This password protects the local console and its API; it is not your Hajiri HRMS login. Keep it safe. Pairing still uses the organization-specific code from Hajiri HRMS.
+
+### Backup and recovery
+
+In **Settings → Recover data after a reset**, download a local `.sqlite` backup regularly and keep it somewhere safe. It contains the company connection key, biometric templates, and attendance data. After reinstalling Desk, create a new local password and import the backup. Import merges records and keeps any punches already queued on the laptop. If the backup is unavailable, pair Desk again and use **Recover from Hajiri cloud** to download the employees, devices, fingerprints, and attendance already present in HRMS. Then sync terminals to repopulate their directory.
+
+The cloud can only return records it received before a reset. Locally queued punches are recoverable only from the laptop database, a local backup, or a terminal that still holds them. If the HRMS server itself loses its employee accounts, restore the HRMS database backup first; the Desk API cannot recreate those accounts.
+
 Requires **Node.js 20+**. No native C++ toolchain or Python installation needed.
 
 ### Option 1 — One-line pairing from Hajiri Filament (recommended)
@@ -44,9 +52,15 @@ npx @avoneztech/hajiri-desk --pair "hajiridesk://setup?url=https%3A%2F%2Fhajiri.
 
 That single command:
 1. Connects to your Hajiri server and verifies `/api/health`.
-2. Scans your office router LAN for ZKTeco terminals on port `4370`.
-3. Registers every discovered terminal in Hajiri Filament and turns on background auto-sync.
-4. Opens the Hajiri Desk web console at `http://127.0.0.1:4377`.
+2. Imports the existing terminal list and employee directory, then scans the office LAN on port `4370`.
+3. Registers discovered terminals by serial number and runs an initial sync immediately.
+4. Reports any terminal that could not sync, starts background auto-sync, and opens the web console at `http://127.0.0.1:4377`.
+
+In the desktop app, paste the same setup code into **Settings → Quick setup with Filament pairing code**. The setup result shows how many terminals synced and any connection errors. Pairing the same terminal again updates its local record instead of creating another one.
+
+Copy the code while viewing the **correct organization** in Filament. Its company API key scopes devices, employees, fingerprints, and punches to that organization. A URL alone is not a safe pairing code for a multi-organization Hajiri server, and Desk will reject an unscoped setup response.
+
+An initial sync copies the Filament employee directory to the terminal. If you previously cleared the terminal and want it to stay empty, leave it unpaired and do not run sync.
 
 ### Option 2 — Run directly without a pairing code
 

@@ -159,9 +159,12 @@ async function applyPairingFromCli(db: LocalDatabase, code: string): Promise<voi
   if (!health.ok) {
     throw new Error(`Could not connect to Hajiri server (${health.error || 'unreachable'})`);
   }
+  if (health.organization === null) {
+    throw new Error('Pairing code is not tied to a Filament organization. Copy the code from that organization’s Devices → Connect Hajiri Desk screen.');
+  }
 
   db.updateSettings(settingsPatch);
-  console.log(`  ✓ Connected to ${health.service || 'Hajiri'} (${health.latencyMs}ms)`);
+  console.log(`  ✓ Connected to ${health.organization?.name || health.service || 'Hajiri'} (${health.latencyMs}ms)`);
 
   console.log('  Scanning office LAN for ZKTeco terminals on port 4370...');
   const scan = await discoverLanZKTecoDevices();
@@ -331,6 +334,20 @@ async function main(): Promise<void> {
     hajiriBaseUrl: args.url,
     hajiriApiKey: args.apiKey,
   });
+
+  if (args.pairCode) {
+    try {
+      const results = await started.syncEngine.syncAll('manual');
+      const failed = results.filter((run) => run.status !== 'success');
+      console.log(`  Initial sync: ${results.length - failed.length}/${results.length} terminal(s) succeeded.`);
+      if (results.length === 0) {
+        console.log('  No terminal is configured yet. Check its LAN connection or add it in the web console.');
+      }
+      for (const run of failed) console.error(`  ${run.device_name || 'Terminal'}: ${run.message}`);
+    } catch (error) {
+      console.error(`  Initial sync failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
 
   const subnets = getLocalLanSubnets();
   const version = readPackageVersion();

@@ -18,6 +18,17 @@ export function SettingsPage({
   const [testing, setTesting] = useState(false);
   const [pairingCode, setPairingCode] = useState('');
   const [pairing, setPairing] = useState(false);
+  const [restoring, setRestoring] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [setupSummary, setSetupSummary] = useState<{
+    devices: number;
+    synced: number;
+    users: number;
+    fingerprints: number;
+    organization: string;
+    errors: string[];
+  } | null>(null);
   const [testResult, setTestResult] = useState<HajiriHealthResponse | null>(null);
 
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -95,18 +106,31 @@ export function SettingsPage({
   const handlePair = async () => {
     if (!pairingCode.trim()) return;
     setPairing(true);
+    setSetupSummary(null);
     try {
       const res = await deskApi.pairWithHajiri(pairingCode.trim(), true);
       setForm(res.data.settings);
       setTestResult(res.data.health);
       setPairingCode('');
       await onSaved();
-      const count = res.data.adoptedDevices.length;
+      const failures = res.data.syncResults.filter((run) => run.status !== 'success');
+      const errors = [...res.data.warnings, ...failures.map((run) => run.message)];
+      const summary = {
+        devices: res.data.syncResults.length,
+        synced: res.data.syncResults.length - failures.length,
+        users: res.data.directory.users,
+        fingerprints: res.data.directory.fingerprints,
+        organization: res.data.health.organization?.name || 'Hajiri',
+        errors,
+      };
+      setSetupSummary(summary);
       onNotify(
-        'success',
-        count > 0
-          ? `Paired with ${res.data.health.service || 'Hajiri'} and auto-registered ${count} ZKTeco terminal(s)!`
-          : `Paired with ${res.data.health.service || 'Hajiri'} and enabled auto-sync!`
+        errors.length > 0 ? 'error' : summary.devices === 0 ? 'info' : 'success',
+        errors.length > 0
+          ? `Paired with Hajiri, but ${errors.length} setup issue(s) need attention below.`
+          : summary.devices === 0
+            ? 'Paired with Hajiri. No terminal is configured yet; check the LAN connection or add one.'
+            : `Paired and synced ${summary.synced}/${summary.devices} terminal(s).`
       );
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : String(err));
@@ -147,9 +171,55 @@ export function SettingsPage({
             className="btn-primary shrink-0"
           >
             <Link2 className="h-4 w-4" />
-            {pairing ? 'Pairing & scanning LAN...' : 'Pair & auto-setup'}
+            {pairing ? 'Pairing & syncing...' : 'Pair & auto-setup'}
           </button>
         </div>
+        {setupSummary && (
+          <div className={`mt-3 rounded-lg border px-3.5 py-2.5 text-xs ${setupSummary.errors.length > 0
+            ? 'border-[#FECACA] bg-[#FEF2F2] text-[#B91C1C]'
+            : 'border-[#BBF7D0] bg-[#F0FDF4] text-[#15803D]'}`}>
+            <p>{setupSummary.organization}: {setupSummary.synced}/{setupSummary.devices} terminals synced · {setupSummary.users} employees · {setupSummary.fingerprints} fingerprints imported</p>
+            {setupSummary.errors.map((error, index) => <p key={index} className="mt-1">{error}</p>)}
+          </div>
+        )}
+      </section>
+
+      <section className="panel space-y-3 p-5">
+        <h2 className="text-sm font-semibold text-[#14212E]">Recover data after a reset</h2>
+        <p className="text-xs text-[#556677]">Download the company directory, terminals, fingerprints, and attendance stored in Hajiri HRMS. Existing local records, including unsent punches, are kept.</p>
+        <div className="flex flex-wrap items-center gap-3">
+          <button type="button" className="btn-secondary" onClick={() => void deskApi.downloadBackup().catch((error) => onNotify('error', error instanceof Error ? error.message : String(error)))}>Download local backup</button>
+          <label className="btn-secondary cursor-pointer">Import local backup
+            <input className="hidden" type="file" accept=".sqlite,.db,application/vnd.sqlite3" onChange={(event) => void (async () => {
+              const file = event.target.files?.[0];
+              if (!file) return;
+              try {
+                const result = await deskApi.importBackup(file);
+                onNotify('success', `Imported ${result.data.attendance} attendance records from backup.`);
+                await onSaved();
+              } catch (error) { onNotify('error', error instanceof Error ? error.message : String(error)); }
+              event.target.value = '';
+            })()} />
+          </label>
+        </div>
+        <p className="text-xs text-[#556677]">Keep the downloaded file in a safe place. It contains attendance, fingerprints, and the Hajiri connection key.</p>
+        <button type="button" className="btn-secondary" disabled={restoring} onClick={() => void (async () => {
+          setRestoring(true);
+          try {
+            const result = await deskApi.restoreFromHajiri();
+            onNotify('success', `Recovered ${result.data.attendance} attendance records, ${result.data.users} employees, and ${result.data.devices} terminals.`);
+            await onSaved();
+          } catch (error) {
+            onNotify('error', error instanceof Error ? error.message : String(error));
+          } finally { setRestoring(false); }
+        })()}>{restoring ? 'Recovering...' : 'Recover from Hajiri cloud'}</button>
+      </section>
+
+      <section className="panel space-y-3 p-5">
+        <h2 className="text-sm font-semibold text-[#14212E]">Desk password</h2>
+        <input className="field-input w-full" type="password" autoComplete="current-password" placeholder="Current password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} />
+        <input className="field-input w-full" type="password" autoComplete="new-password" placeholder="New password (at least 12 characters)" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} />
+        <button type="button" className="btn-secondary" onClick={() => void deskApi.changePassword(currentPassword, newPassword).then(() => { setCurrentPassword(''); setNewPassword(''); onNotify('success', 'Desk password changed.'); }).catch((error) => onNotify('error', error instanceof Error ? error.message : String(error)))}>Change password</button>
       </section>
 
       {/* Hajiri Server Connection */}
@@ -220,7 +290,7 @@ export function SettingsPage({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="inline-flex items-center gap-1.5 font-medium">
                     <CheckCircle2 className="h-4 w-4" />
-                    Connected to {testResult.service || 'Hajiri'} in {testResult.latencyMs}ms
+                    Connected to {testResult.organization?.name || testResult.service || 'Hajiri'} in {testResult.latencyMs}ms
                   </span>
                   {testResult.counts && (
                     <span className="font-tabular">
@@ -231,6 +301,9 @@ export function SettingsPage({
                 </div>
               ) : (
                 <span>{testResult.error}</span>
+              )}
+              {testResult.ok && testResult.organization === null && (
+                <p className="mt-1 text-[#B91C1C]">This connection is not scoped to an organization. Pair using the code from your Filament organization before syncing.</p>
               )}
             </div>
           )}
