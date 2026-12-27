@@ -288,7 +288,7 @@ export function App() {
         <button type="button" className="btn-secondary" onClick={() => { const blob = new Blob([setupRecoveryKey + '\n'], { type: 'text/plain' }); const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'hajiri-desk-recovery-key.txt'; a.click(); URL.revokeObjectURL(a.href); }}>Download key</button>
         <button type="button" className="btn-primary w-full justify-center" onClick={() => setSetupRecoveryKey('')}>I saved my key</button>
       </div> : <form onSubmit={(event) => void submitAuth(event)} className="panel w-full max-w-sm space-y-4 p-7">
-        <h1 className="text-xl font-semibold text-[#14212E]">Hajiri Desk</h1>
+        <h1 className="text-xl font-semibold text-[#14212E]">Hajiri-Desk</h1>
         <p className="text-sm text-[#556677]">{auth?.setupRequired ? 'Create a password for this office computer (at least 12 characters).' : authMode === 'recover' ? 'Reset your Desk password.' : 'Enter the password for this office computer.'}</p>
         {authMode === 'recover' && !auth?.setupRequired && <><select className="field-input w-full" value={recoveryMethod} onChange={(e) => setRecoveryMethod(e.target.value as 'recovery-key' | 'pairing-code')}><option value="recovery-key" disabled={!auth?.recoveryMethods.recoveryKey}>Recovery key</option><option value="pairing-code" disabled={!auth?.recoveryMethods.pairingCode}>Pairing code / API key</option></select><input className="field-input w-full" value={recoverySecret} onChange={(e) => setRecoverySecret(e.target.value)} placeholder="Recovery key or pairing code" required /></>}
         <input className="field-input w-full" type="password" autoComplete={auth?.setupRequired || authMode === 'recover' ? 'new-password' : 'current-password'} value={password} onChange={(event) => setPassword(event.target.value)} placeholder={auth?.setupRequired || authMode === 'recover' ? 'New Desk password' : 'Desk password'} required />
@@ -324,7 +324,7 @@ export function App() {
             className="h-8 w-auto shrink-0 object-contain"
           />
           <div>
-            <div className="text-sm font-bold tracking-tight text-[#14212E]">Hajiri Desk</div>
+            <div className="text-sm font-bold tracking-tight text-[#14212E]">Hajiri-Desk</div>
             <div className="text-[11px] text-[#556677]">Biometric attendance console</div>
           </div>
         </div>

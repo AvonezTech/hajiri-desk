@@ -1,5 +1,5 @@
-appId: com.hajiri.desk
-productName: Hajiri Desk
+appId: com.avonez.hajiridesk
+productName: Hajiri-Desk
 extraMetadata:
   main: dist-electron/main.js
 directories:
@@ -12,6 +12,8 @@ files:
 asarUnpack:
   - node_modules/sql.js/dist/sql-wasm.wasm
 linux:
+  desktop:
+    StartupWMClass: com.avonez.hajiridesk
   target:
     - AppImage
     - deb

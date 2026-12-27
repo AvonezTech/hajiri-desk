@@ -162,7 +162,7 @@ export function SettingsPage({
               Quick setup with Filament pairing code
             </h2>
             <p className="mt-0.5 text-xs text-[#556677]">
-              Copy the pairing code or full command from Hajiri Filament (Dev → Devices → Connect Hajiri Desk) and paste it here to configure the server, scan your LAN, and enable auto-sync.
+              Copy the pairing code or full command from Hajiri Filament (Dev → Devices → Connect Hajiri-Desk) and paste it here to configure the server, scan your LAN, and enable auto-sync.
             </p>
           </div>
           <Badge tone="teal">1-step</Badge>
@@ -343,7 +343,7 @@ export function SettingsPage({
         <div className="border-b border-[#EEF2F6] pb-3">
           <h2 className="text-sm font-semibold text-[#14212E]">Safe incremental sync policy</h2>
           <p className="text-xs text-[#556677]">
-            Unlike legacy full-device wipes, Hajiri Desk stages punches locally first and updates terminal records incrementally.
+            Unlike legacy full-device wipes, Hajiri-Desk stages punches locally first and updates terminal records incrementally.
           </p>
         </div>
 

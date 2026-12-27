@@ -83,7 +83,7 @@ export function enableAutostart(options: { port?: number; host?: string; dbPath?
   if (process.platform === 'linux') {
     const execLine = [nodeBin, ...args].map((a) => (/\s/.test(a) ? `"${a}"` : a)).join(' ');
     const unit = `[Unit]
-Description=Hajiri Desk — ZKTeco Biometric Attendance Sync Bridge
+Description=Hajiri-Desk — ZKTeco Biometric Attendance Sync Bridge
 After=network-online.target
 
 [Service]

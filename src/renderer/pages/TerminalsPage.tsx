@@ -208,7 +208,7 @@ export function TerminalsPage({
 
   const handleDelete = (device: DeviceRecord) =>
     runAction(`del-${device.id}`, async () => {
-      if (!window.confirm(`Remove terminal "${device.name}" (${device.ip}) from Hajiri Desk?`)) {
+      if (!window.confirm(`Remove terminal "${device.name}" (${device.ip}) from Hajiri-Desk?`)) {
         return;
       }
       await deskApi.deleteDevice(device.id);

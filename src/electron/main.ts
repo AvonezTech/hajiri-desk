@@ -9,6 +9,10 @@ let isQuitting = false;
 let serverClosed = false;
 
 const isDev = Boolean(process.env.ELECTRON_START_URL);
+app.setName('Hajiri-Desk');
+if (process.platform === 'linux') {
+  app.commandLine.appendSwitch('class', 'com.avonez.hajiridesk');
+}
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 
 if (!gotSingleInstanceLock) {
@@ -29,7 +33,7 @@ async function createWindow(apiBaseUrl: string) {
     height: 860,
     minWidth: 1024,
     minHeight: 680,
-    title: 'Hajiri Desk',
+    title: 'Hajiri-Desk',
     backgroundColor: '#F3F5F7',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -64,11 +68,11 @@ function setupTray(apiBaseUrl: string) {
   );
 
   tray = new Tray(icon);
-  tray.setToolTip('Hajiri Desk — ZKTeco Attendance Sync');
+  tray.setToolTip('Hajiri-Desk — ZKTeco Attendance Sync');
 
   const contextMenu = Menu.buildFromTemplate([
     {
-      label: 'Open Hajiri Desk',
+      label: 'Open Hajiri-Desk',
       click: () => {
         mainWindow?.show();
         mainWindow?.focus();
@@ -86,7 +90,7 @@ function setupTray(apiBaseUrl: string) {
     },
     { type: 'separator' },
     {
-      label: 'Quit Hajiri Desk',
+      label: 'Quit Hajiri-Desk',
       click: () => {
         isQuitting = true;
         app.quit();

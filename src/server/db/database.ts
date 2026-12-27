@@ -299,7 +299,7 @@ export class LocalDatabase {
     const SQL = await getSqlJs();
     let backup: Database;
     try { backup = new SQL.Database(data); }
-    catch { throw new Error('This is not a valid Hajiri Desk backup.'); }
+    catch { throw new Error('This is not a valid Hajiri-Desk backup.'); }
     const read = (table: string): Array<Record<string, unknown>> => {
       const stmt = backup.prepare(`SELECT * FROM ${table}`);
       const rows: Array<Record<string, unknown>> = [];
@@ -362,7 +362,7 @@ export class LocalDatabase {
       return { users: users.length, fingerprints: fingerprints.length, devices: devices.length, attendance: result.inserted };
     } catch (error) {
       if (error instanceof Error && /different Hajiri connection/.test(error.message)) throw error;
-      throw new Error(`Cannot import this Hajiri Desk backup: ${error instanceof Error ? error.message : String(error)}`);
+      throw new Error(`Cannot import this Hajiri-Desk backup: ${error instanceof Error ? error.message : String(error)}`);
     } finally { backup.close(); }
   }
 

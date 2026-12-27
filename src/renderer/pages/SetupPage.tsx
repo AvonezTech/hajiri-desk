@@ -46,7 +46,7 @@ export function SetupPage({ onComplete }: { onComplete: () => Promise<void> }) {
         <div className="flex items-center gap-3">
           <img src="./avonez.svg" alt="Avonez" className="h-9 w-auto" />
           <div>
-            <h1 className="text-xl font-semibold text-[#14212E]">Connect Hajiri Desk</h1>
+            <h1 className="text-xl font-semibold text-[#14212E]">Connect Hajiri-Desk</h1>
             <p className="text-sm text-[#556677]">Connect the office computer to your Hajiri organization.</p>
           </div>
         </div>
@@ -65,7 +65,7 @@ export function SetupPage({ onComplete }: { onComplete: () => Promise<void> }) {
         ) : (
           <form onSubmit={(event) => void pair(event)} className="space-y-4">
             <ol className="space-y-2 rounded-lg bg-[#F8FAFC] p-4 text-sm text-[#334155]">
-              <li><strong>1.</strong> In Hajiri HRMS, open <strong>Dev → Devices → Connect Hajiri Desk</strong> for the correct organization.</li>
+              <li><strong>1.</strong> In Hajiri HRMS, open <strong>Dev → Devices → Connect Hajiri-Desk</strong> for the correct organization.</li>
               <li><strong>2.</strong> Copy the pairing code or full command and paste it below.</li>
               <li><strong>3.</strong> Desk will verify the connection, import employees, and look for terminals.</li>
             </ol>

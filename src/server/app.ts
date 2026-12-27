@@ -105,7 +105,7 @@ export function createExpressApp(
 
   app.use('/api', (req, res, next) => {
     const origin = req.headers.origin;
-    const devOrigin = origin === 'http://127.0.0.1:5173' || origin === 'http://localhost:5173';
+    const devOrigin = origin === 'http://127.0.0.1:5174' || origin === 'http://localhost:5174';
     if (origin && origin !== `${req.protocol}://${req.get('host')}` && !devOrigin) {
       res.status(403).json({ success: false, message: 'Cross-origin requests are not allowed.' });
       return;
@@ -207,7 +207,7 @@ export function createExpressApp(
 
   app.use('/api', (req, res, next) => {
     if (!getSession(req)) {
-      res.status(401).json({ success: false, message: 'Sign in to Hajiri Desk first.' });
+      res.status(401).json({ success: false, message: 'Sign in to Hajiri-Desk first.' });
       return;
     }
     next();
@@ -276,7 +276,7 @@ export function createExpressApp(
   app.post('/api/backup/import', express.raw({ type: '*/*', limit: '100mb' }), async (req, res) => {
     try {
       if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
-        throw new Error('Choose a Hajiri Desk .sqlite backup file.');
+        throw new Error('Choose a Hajiri-Desk .sqlite backup file.');
       }
       const result = await db.importBackup(req.body);
       syncEngine.configureScheduler();
@@ -414,7 +414,7 @@ export function createExpressApp(
       if (health.organization === null) {
         res.status(422).json({
           success: false,
-          message: 'This pairing code is not tied to a Filament organization. Copy the code from that organization’s Devices → Connect Hajiri Desk screen.',
+          message: 'This pairing code is not tied to a Filament organization. Copy the code from that organization’s Devices → Connect Hajiri-Desk screen.',
         });
         return;
       }

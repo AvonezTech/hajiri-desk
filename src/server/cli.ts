@@ -44,19 +44,19 @@ function openBrowser(url: string): void {
 function printHelp(): void {
   const version = readPackageVersion();
   console.log(`
-Hajiri Desk v${version} — ZKTeco Biometric Attendance Sync Bridge for Hajiri HRMS
+Hajiri-Desk v${version} — ZKTeco Biometric Attendance Sync Bridge for Hajiri HRMS
 
 Usage:
   hajiri-desk [command] [options]
   npx @avoneztech/hajiri-desk [command] [options]
 
 Commands:
-  (default)             Start Hajiri Desk and open the web console in your browser
+  (default)             Start Hajiri-Desk and open the web console in your browser
   scan                  Scan the local LAN for ZKTeco terminals (port 4370) and exit
   sync                  Run one incremental sync across all active terminals and exit
   reset-password        Set or reset the local Desk password on this computer (keeps all data)
   autostart <on|off|status>
-                        Enable/disable starting Hajiri Desk automatically on login
+                        Enable/disable starting Hajiri-Desk automatically on login
 
 Options:
       --pair <code>     1-step setup using the pairing code from Hajiri Filament (Dev → Devices)
@@ -182,7 +182,7 @@ async function applyPairingFromCli(db: LocalDatabase, code: string): Promise<voi
     throw new Error(`Could not connect to Hajiri server (${health.error || 'unreachable'})`);
   }
   if (health.organization === null) {
-    throw new Error('Pairing code is not tied to a Filament organization. Copy the code from that organization’s Devices → Connect Hajiri Desk screen.');
+    throw new Error('Pairing code is not tied to a Filament organization. Copy the code from that organization’s Devices → Connect Hajiri-Desk screen.');
   }
 
   db.updateSettings(settingsPatch);
@@ -323,7 +323,7 @@ async function runResetPassword(args: ParsedArgs): Promise<void> {
     }
     const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
     try {
-      const first = await rl.question('New Hajiri Desk password (at least 12 characters): ');
+      const first = await rl.question('New Hajiri-Desk password (at least 12 characters): ');
       const second = await rl.question('Confirm new password: ');
       if (first !== second) {
         throw new Error('Passwords did not match.');
@@ -339,13 +339,13 @@ async function runResetPassword(args: ParsedArgs): Promise<void> {
   try {
     const hadPassword = db.hasLocalPassword();
     db.setLocalPassword(nextPassword);
-    console.log(`✓ ${hadPassword ? 'Reset' : 'Configured'} Hajiri Desk password (${dbPath}).`);
+    console.log(`✓ ${hadPassword ? 'Reset' : 'Configured'} Hajiri-Desk password (${dbPath}).`);
     console.log('  All local queued attendance punches, terminals, and settings were preserved.');
     if (!db.hasRecoveryKey()) {
       const recoveryKey = db.generateRecoveryKey();
       console.log(`  Emergency recovery key (save this in a safe place): ${recoveryKey}`);
     }
-    console.log('  If Hajiri Desk is currently running, restart it so active browser sessions refresh.');
+    console.log('  If Hajiri-Desk is currently running, restart it so active browser sessions refresh.');
   } finally {
     db.close();
   }
@@ -437,7 +437,7 @@ async function main(): Promise<void> {
   const version = readPackageVersion();
   const settings = started.db.getSettings();
   console.log('');
-  console.log(`  Hajiri Desk v${version} is running!`);
+  console.log(`  Hajiri-Desk v${version} is running!`);
   console.log(`  ─────────────────────────────────────────────`);
   console.log(`  Web Console : ${started.url}`);
   console.log(`  SQLite DB   : ${started.db.getFilePath()}`);
@@ -470,6 +470,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((err) => {
-  console.error('[Hajiri Desk] Error:', err instanceof Error ? err.message : String(err));
+  console.error('[Hajiri-Desk] Error:', err instanceof Error ? err.message : String(err));
   process.exit(1);
 });

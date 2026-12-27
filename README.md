@@ -1,5 +1,5 @@
 <div align="center">
-    <h1>Hajiri Desk</h1>
+    <h1>Hajiri-Desk</h1>
 </div>
 
 <p align="center">
@@ -16,12 +16,12 @@ capture live finger punches, and keep attendance synced reliably even when the i
 ## How it fits together
 
 ZKTeco terminals (K40, K20 Pro, etc.) speak a binary protocol **only on your local office LAN (port 4370)**.
-A hosted Hajiri Laravel + Filament server cannot reach inside your office router, so **Hajiri Desk** runs on
+A hosted Hajiri Laravel + Filament server cannot reach inside your office router, so **Hajiri-Desk** runs on
 any laptop, office PC, or Raspberry Pi on the same router:
 
 ```
 ┌─────────────────────┐   TCP/UDP :4370   ┌──────────────────────┐   HTTPS /api/*   ┌───────────────────────────┐
-│  ZKTeco Terminal    │◀─────────────────▶│     Hajiri Desk      │─────────────────▶│  Hajiri Laravel+Filament  │
+│  ZKTeco Terminal    │◀─────────────────▶│     Hajiri-Desk      │─────────────────▶│  Hajiri Laravel+Filament  │
 │  192.168.1.201:4370 │    (LAN only)     │  local SQLite queue  │   (auto-retry)   │  https://hajiri.example   │
 └─────────────────────┘                   └──────────────────────┘                  └───────────────────────────┘
 ```
@@ -32,9 +32,9 @@ any laptop, office PC, or Raspberry Pi on the same router:
 
 ## Installation & Quick Start
 
-On first launch, create a separate Hajiri Desk password (at least 12 characters). This password protects the local console and its API; it is not your Hajiri HRMS login. Keep it safe. Pairing still uses the organization-specific code from Hajiri HRMS.
+On first launch, create a separate Hajiri-Desk password (at least 12 characters). This password protects the local console and its API; it is not your Hajiri HRMS login. Keep it safe. Pairing still uses the organization-specific code from Hajiri HRMS.
 
-The desktop app walks you through setup: create the Desk password, save the one-time recovery key, then paste the pairing code from **Hajiri HRMS → Dev → Devices → Connect Hajiri Desk**. You can paste the full `npx ... --pair` command too. Desk checks the organization, imports employees, scans the office LAN, and shows the results before opening the dashboard. If the HRMS server is not ready, choose **Set up later**; the same pairing action remains in Settings.
+The desktop app walks you through setup: create the Desk password, save the one-time recovery key, then paste the pairing code from **Hajiri HRMS → Dev → Devices → Connect Hajiri-Desk**. You can paste the full `npx ... --pair` command too. Desk checks the organization, imports employees, scans the office LAN, and shows the results before opening the dashboard. If the HRMS server is not ready, choose **Set up later**; the same pairing action remains in Settings.
 
 ### Backup and recovery
 
@@ -48,7 +48,7 @@ Requires **Node.js 20+**. No native C++ toolchain or Python installation needed.
 
 ### Option 1 — One-line pairing from Hajiri Filament (recommended)
 
-In Hajiri Filament, open **Dev → Devices → Connect Hajiri Desk** and copy the pairing command:
+In Hajiri Filament, open **Dev → Devices → Connect Hajiri-Desk** and copy the pairing command:
 
 ```bash
 npx @avoneztech/hajiri-desk --pair "hajiridesk://setup?url=https%3A%2F%2Fhajiri.example.com&key=YOUR_KEY&interval=5&autoSync=1"
@@ -85,7 +85,7 @@ Your devices, settings, and offline attendance queue are stored persistently in 
 
 ## Start automatically on boot
 
-Keep Hajiri Desk syncing quietly in the background every time the office PC turns on:
+Keep Hajiri-Desk syncing quietly in the background every time the office PC turns on:
 
 ```bash
 npm install -g @avoneztech/hajiri-desk
@@ -172,4 +172,4 @@ Please see [CHANGELOG.md](CHANGELOG.md) for recent changes.
 
 ## License
 
-Hajiri Desk is open-sourced software licensed under the [MIT license](LICENSE).
+Hajiri-Desk is open-sourced software licensed under the [MIT license](LICENSE).
