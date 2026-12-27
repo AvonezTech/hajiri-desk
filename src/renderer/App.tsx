@@ -227,9 +227,12 @@ export function App() {
     setBusyAction('push-unsynced');
     try {
       const res = await deskApi.pushUnsynced();
+      const { pushedPunches, skippedPunches, remainingPunches, unknownUsers } = res.data;
       notify(
-        'success',
-        `Uploaded ${res.data.pushedPunches} attendance record(s) to Hajiri (${res.data.skippedPunches} already synced).`
+        remainingPunches > 0 ? 'error' : 'success',
+        remainingPunches > 0
+          ? `${remainingPunches} punch(es) still pending. Hajiri rejected badge ID(s): ${unknownUsers.length ? unknownUsers.join(', ') : 'check Sync history for the server response'}. Check the employee’s HRMS membership and allowed attendance method. ${pushedPunches} uploaded, ${skippedPunches} skipped by server.`
+          : `Uploaded ${pushedPunches} attendance record(s) to Hajiri (${skippedPunches} skipped by server).`
       );
       await Promise.all([refreshCore(), refreshHealth()]);
     } catch (err) {

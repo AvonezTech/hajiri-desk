@@ -829,7 +829,7 @@ export class SyncEngine extends EventEmitter {
 
             if (pushResult.unknownUsers.length > 0) {
               notes.push(
-                `Warning: ${pushResult.unknownUsers.length} badge ID(s) not found in Hajiri (${pushResult.unknownUsers.join(', ')}) — retained in local unsynced queue`
+                `Warning: ${pushResult.unknownUsers.length} badge ID(s) rejected by Hajiri (missing HRMS employee or disallowed attendance method) (${pushResult.unknownUsers.join(', ')}) — retained in local unsynced queue`
               );
             }
 
@@ -934,8 +934,9 @@ export class SyncEngine extends EventEmitter {
           last_error: null,
         });
 
+        const remainingPunches = options.pullOnly ? 0 : this.db.getUnsyncedAttendance(device.id).length;
         const finished = this.db.updateSyncLog(run.id, {
-          status: 'success',
+          status: remainingPunches > 0 ? 'partial' : 'success',
           finished_at: nowIso,
           pulled_punches: pulledPunches,
           pushed_punches: pushedPunches,
@@ -947,7 +948,7 @@ export class SyncEngine extends EventEmitter {
           clock_synced: clockSynced,
           message: options.pullOnly
             ? `Pulled ${pulledPunches} new punches from ${device.name}`
-            : `Synced ${device.name}: ${pulledPunches} pulled, ${pushedPunches} uploaded, ${syncedUsers} users updated`,
+            : `Synced ${device.name}: ${pulledPunches} pulled, ${pushedPunches} uploaded, ${syncedUsers} users updated${remainingPunches > 0 ? `; ${remainingPunches} punch(es) still pending in Hajiri` : ''}`,
           details: notes.join('\n'),
         })!;
 

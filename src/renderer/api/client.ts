@@ -283,6 +283,7 @@ export const deskApi = {
         skippedPunches: number;
         unknownUsers: string[];
         pushedFingerprints: number;
+        remainingPunches: number;
       };
     }>('/api/sync/push-unsynced', {
       method: 'POST',

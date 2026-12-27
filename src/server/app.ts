@@ -765,19 +765,20 @@ export function createExpressApp(
 
       try {
         const result = await syncEngine.pushUnsyncedToHajiri(deviceId);
+        const remainingPunches = db.getUnsyncedAttendance(deviceId).length;
         const updated = db.updateSyncLog(run.id, {
-          status: 'success',
+          status: remainingPunches > 0 ? 'partial' : 'success',
           finished_at: new Date().toISOString(),
           pushed_punches: result.pushedPunches,
           skipped_punches: result.skippedPunches,
           pushed_fingerprints: result.pushedFingerprints,
-          message: `Uploaded ${result.pushedPunches} punches (${result.skippedPunches} already on server)`,
+          message: `Uploaded ${result.pushedPunches} punches (${result.skippedPunches} skipped by server); ${remainingPunches} still pending`,
           details:
             result.unknownUsers.length > 0
-              ? `Unknown user IDs retained locally: ${result.unknownUsers.join(', ')}`
+              ? `Rejected badge IDs retained locally (missing HRMS employee or disallowed attendance method): ${result.unknownUsers.join(', ')}`
               : null,
         });
-        res.json({ success: true, data: result, log: updated });
+        res.json({ success: true, data: { ...result, remainingPunches }, log: updated });
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         db.updateSyncLog(run.id, {

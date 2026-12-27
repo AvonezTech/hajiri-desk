@@ -186,7 +186,8 @@ describe('Safe Incremental SyncEngine', () => {
     const engine = new SyncEngine(db);
     const run = await engine.syncDevice(dev.id, 'manual');
 
-    expect(run.status).toBe('success');
+    expect(run.status).toBe('partial');
+    expect(run.message).toContain('1 punch(es) still pending');
     // Must NOT wipe device logs when badge #999 wasn't confirmed by Hajiri!
     expect(run.cleared_device_logs).toBe(false);
     expect(db.getUnsyncedAttendance().map((r) => r.user_id)).toEqual(['999']);
