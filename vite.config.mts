@@ -19,6 +19,10 @@ export default defineConfig({
     port: 5173,
     strictPort: true,
     proxy: {
+      '/docs': {
+        target: 'http://127.0.0.1:4377',
+        changeOrigin: true,
+      },
       '/api': {
         target: 'http://127.0.0.1:4377',
         changeOrigin: true,

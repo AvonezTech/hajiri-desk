@@ -6,6 +6,7 @@ import type { LocalDatabase } from './db/database';
 import { HajiriApiClient } from './hajiri/client';
 import { parsePairingCode } from './hajiri/pairing';
 import { SyncEngine } from './sync/engine';
+import { renderApiDocs } from './docs';
 import {
   discoverLanZKTecoDevices,
   getLocalLanSubnets,
@@ -35,6 +36,7 @@ export function createExpressApp(
 ): Express {
   const app = express();
   app.use(express.json({ limit: '10mb' }));
+  app.get('/docs', (_req, res) => res.type('html').send(renderApiDocs()));
 
   const sessions = new Map<string, number>();
   const loginAttempts = new Map<string, { count: number; until: number }>();

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, FolderOpen, Link2, Save, ShieldAlert, Wifi } from 'lucide-react';
+import { BookOpen, CheckCircle2, FolderOpen, Link2, Save, ShieldAlert, Wifi } from 'lucide-react';
 import type { AppSettings, HajiriHealthResponse } from '@shared/types';
 import { deskApi } from '../api/client';
 import { Badge } from '../components/Badge';
@@ -144,6 +144,15 @@ export function SettingsPage({
 
   return (
     <form onSubmit={handleSave} className="max-w-3xl space-y-5">
+      <section className="panel flex flex-wrap items-center justify-between gap-3 p-5">
+        <div>
+          <h2 className="text-sm font-semibold text-[#14212E]">API documentation</h2>
+          <p className="mt-1 text-xs text-[#556677]">Browse local API endpoints, request fields, and examples.</p>
+        </div>
+        <a className="btn-secondary" href="/docs" target="_blank" rel="noopener noreferrer">
+          <BookOpen className="h-4 w-4" /> Open API docs
+        </a>
+      </section>
       {/* Quick 1-Click Pairing from Hajiri Filament */}
       <section className="panel border-[#BAE6FD] bg-[#F8FDFF] p-5">
         <div className="flex items-start justify-between gap-3">
