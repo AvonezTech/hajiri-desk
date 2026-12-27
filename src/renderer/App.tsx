@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import type {
   AttendanceLogRecord,
+  AuthStatusInfo,
   DeviceRecord,
   HajiriHealthResponse,
   OverviewStats,
@@ -54,8 +55,15 @@ const PAGE_TITLES: Record<NavTab, string> = {
   settings: 'Connection and sync settings',
 };
 
+let toastSequence = 0;
+
 export function App() {
-  const [auth, setAuth] = useState<{ setupRequired: boolean; authenticated: boolean } | null>(null);
+  const [auth, setAuth] = useState<AuthStatusInfo | null>(null);
+  const [authMode, setAuthMode] = useState<'login' | 'recover'>('login');
+  const [recoveryMethod, setRecoveryMethod] = useState<'recovery-key' | 'pairing-code'>('recovery-key');
+  const [recoverySecret, setRecoverySecret] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [setupRecoveryKey, setSetupRecoveryKey] = useState('');
   const [password, setPassword] = useState('');
   const [authError, setAuthError] = useState('');
   const [authBusy, setAuthBusy] = useState(false);
@@ -73,7 +81,7 @@ export function App() {
   const [toast, setToast] = useState<Toast | null>(null);
 
   const notify = useCallback((tone: Toast['tone'], text: string) => {
-    const id = Date.now();
+    const id = ++toastSequence;
     setToast({ id, tone, text });
     window.setTimeout(() => {
       setToast((curr) => (curr?.id === id ? null : curr));
@@ -89,16 +97,37 @@ export function App() {
     setAuthBusy(true);
     setAuthError('');
     try {
-      if (auth?.setupRequired) await deskApi.authSetup(password);
-      else await deskApi.authLogin(password);
+      if (authMode === 'recover') {
+        if (password !== confirmPassword) throw new Error('Passwords do not match.');
+        await deskApi.authRecover(recoveryMethod, recoverySecret, password);
+      } else if (auth?.setupRequired) {
+        if (password !== confirmPassword) throw new Error('Passwords do not match.');
+        const result = await deskApi.authSetup(password);
+        setSetupRecoveryKey(result.data?.recoveryKey || '');
+      } else {
+        await deskApi.authLogin(password);
+      }
       setPassword('');
-      setAuth({ setupRequired: false, authenticated: true });
+      setConfirmPassword('');
+      setRecoverySecret('');
+      const status = await deskApi.authStatus();
+      setAuth(status.data);
     } catch (error) {
       setAuthError(error instanceof Error ? error.message : String(error));
     } finally {
       setAuthBusy(false);
     }
   };
+
+  useEffect(() => deskApi.subscribeUnauthorized(() => {
+    setAuth((previous) => previous ? { ...previous, authenticated: false } : previous);
+    setAuthError('Your session expired. Sign in again.');
+  }), []);
+
+  useEffect(() => {
+    if (!auth?.authenticated || !window.hajiriDesk?.onTraySync) return;
+    return window.hajiriDesk.onTraySync(() => { void handleSyncAll(); });
+  }, [auth?.authenticated]);
 
   const refreshCore = useCallback(async () => {
     try {
@@ -226,15 +255,26 @@ export function App() {
     }
   };
 
-  if (!auth?.authenticated) {
+  if (!auth?.authenticated || setupRecoveryKey) {
     return <div className="flex h-full items-center justify-center bg-[#F3F5F7] p-6">
-      <form onSubmit={(event) => void submitAuth(event)} className="panel w-full max-w-sm space-y-4 p-7">
+      {setupRecoveryKey ? <div className="panel w-full max-w-md space-y-4 p-7">
+        <h1 className="text-xl font-semibold">Save your recovery key</h1>
+        <p className="text-sm">This key is shown once. Store it somewhere safe to reset a forgotten Desk password.</p>
+        <code className="block rounded bg-slate-100 p-3 text-center text-lg select-all">{setupRecoveryKey}</code>
+        <button type="button" className="btn-secondary" onClick={() => { const blob = new Blob([setupRecoveryKey + '\n'], { type: 'text/plain' }); const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'hajiri-desk-recovery-key.txt'; a.click(); URL.revokeObjectURL(a.href); }}>Download key</button>
+        <button type="button" className="btn-primary w-full justify-center" onClick={() => setSetupRecoveryKey('')}>I saved my key</button>
+      </div> : <form onSubmit={(event) => void submitAuth(event)} className="panel w-full max-w-sm space-y-4 p-7">
         <h1 className="text-xl font-semibold text-[#14212E]">Hajiri Desk</h1>
-        <p className="text-sm text-[#556677]">{auth?.setupRequired ? 'Create a password for this office computer (at least 12 characters).' : 'Enter the password for this office computer.'}</p>
-        <input className="field-input w-full" type="password" autoComplete={auth?.setupRequired ? 'new-password' : 'current-password'} value={password} onChange={(event) => setPassword(event.target.value)} placeholder="Desk password" required />
+        <p className="text-sm text-[#556677]">{auth?.setupRequired ? 'Create a password for this office computer (at least 12 characters).' : authMode === 'recover' ? 'Reset your Desk password.' : 'Enter the password for this office computer.'}</p>
+        {authMode === 'recover' && !auth?.setupRequired && <><select className="field-input w-full" value={recoveryMethod} onChange={(e) => setRecoveryMethod(e.target.value as 'recovery-key' | 'pairing-code')}><option value="recovery-key" disabled={!auth?.recoveryMethods.recoveryKey}>Recovery key</option><option value="pairing-code" disabled={!auth?.recoveryMethods.pairingCode}>Pairing code / API key</option></select><input className="field-input w-full" value={recoverySecret} onChange={(e) => setRecoverySecret(e.target.value)} placeholder="Recovery key or pairing code" required /></>}
+        <input className="field-input w-full" type="password" autoComplete={auth?.setupRequired || authMode === 'recover' ? 'new-password' : 'current-password'} value={password} onChange={(event) => setPassword(event.target.value)} placeholder={auth?.setupRequired || authMode === 'recover' ? 'New Desk password' : 'Desk password'} required />
+        {(auth?.setupRequired || authMode === 'recover') && <input className="field-input w-full" type="password" autoComplete="new-password" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} placeholder="Confirm new password" required />}
+        {authMode === 'login' && auth?.passwordHint && <p className="text-xs text-[#556677]">Hint: {auth.passwordHint}</p>}
         {authError && <p className="text-sm text-red-700">{authError}</p>}
-        <button className="btn-primary w-full justify-center" disabled={authBusy || !auth}>{authBusy ? 'Please wait...' : auth?.setupRequired ? 'Set password' : 'Sign in'}</button>
-      </form>
+        <button className="btn-primary w-full justify-center" disabled={authBusy || !auth}>{authBusy ? 'Please wait...' : auth?.setupRequired ? 'Set password' : authMode === 'recover' ? 'Reset password' : 'Sign in'}</button>
+        {!auth?.setupRequired && <button type="button" className="text-sm text-blue-700" onClick={() => { setAuthMode(authMode === 'login' ? 'recover' : 'login'); setAuthError(''); }}>{authMode === 'login' ? 'Forgot password?' : 'Back to sign in'}</button>}
+        {authMode === 'recover' && <p className="text-xs text-[#556677]">If recovery is unavailable, run <code>hajiri-desk reset-password</code> on this computer.</p>}
+      </form>}
     </div>;
   }
 
@@ -332,7 +372,7 @@ export function App() {
           </div>
 
           <div className="flex items-center gap-2.5">
-            <button type="button" className="btn-secondary" onClick={() => void deskApi.authLogout().then(() => setAuth({ setupRequired: false, authenticated: false }))}>Sign out</button>
+            <button type="button" className="btn-secondary" onClick={() => void deskApi.authLogout().then(() => setAuth((prev) => prev ? { ...prev, authenticated: false } : prev))}>Sign out</button>
             <button
               type="button"
               onClick={handleSyncAll}

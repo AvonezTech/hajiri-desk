@@ -40,6 +40,7 @@ export function TerminalsPage({
 }) {
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<DeviceRecord | null>(null);
+  const [prefill, setPrefill] = useState<Partial<DeviceInput> | null>(null);
   const [infoMap, setInfoMap] = useState<Record<number, DeviceInfo>>({});
   const [workingId, setWorkingId] = useState<string | null>(null);
   const [scanResults, setScanResults] = useState<{
@@ -95,12 +96,28 @@ export function TerminalsPage({
       }
     });
 
-  const handleAdoptDiscovered = (found: DiscoveredDevice) =>
-    runAction(`adopt-${found.ip}`, async () => {
-      const label = found.info?.deviceName
+  const handleAdoptDiscovered = (found: DiscoveredDevice) => {
+    const label =
+      found.info?.deviceName && found.info.deviceName !== 'ZKTeco Terminal'
         ? `${found.info.deviceName} (${found.ip})`
         : `Terminal ${found.ip}`;
 
+    if (!found.verified && found.authRequired) {
+      setEditing(null);
+      setPrefill({
+        name: label,
+        ip: found.ip,
+        port: found.port,
+        timeout: 15,
+        password: 0,
+        is_active: true,
+      });
+      setModalOpen(true);
+      onNotify('info', `Enter the CommKey password configured on ${found.ip} to register it.`);
+      return;
+    }
+
+    return runAction(`adopt-${found.ip}`, async () => {
       if (found.matchedDeviceId && found.matchedBy === 'serial') {
         await deskApi.updateDevice(found.matchedDeviceId, {
           ip: found.ip,
@@ -135,6 +152,7 @@ export function TerminalsPage({
           : null
       );
     });
+  };
 
   const handleTest = (device: DeviceRecord) =>
     runAction(`test-${device.id}`, async () => {
@@ -229,6 +247,7 @@ export function TerminalsPage({
             type="button"
             onClick={() => {
               setEditing(null);
+              setPrefill(null);
               setModalOpen(true);
             }}
             className="btn-primary"
@@ -340,12 +359,12 @@ export function TerminalsPage({
                       ) : (
                         <button
                           type="button"
-                          onClick={() => handleAdoptDiscovered(found)}
+                          onClick={() => void handleAdoptDiscovered(found)}
                           disabled={workingId === `adopt-${found.ip}`}
                           className="btn-primary !px-3 !py-1.5 !text-xs"
                         >
                           <Plus className="h-3.5 w-3.5" />
-                          Add &amp; register
+                          {found.authRequired ? 'Configure CommKey' : 'Add & register'}
                         </button>
                       )}
                     </div>
@@ -381,6 +400,7 @@ export function TerminalsPage({
               type="button"
               onClick={() => {
                 setEditing(null);
+                setPrefill(null);
                 setModalOpen(true);
               }}
               className="btn-secondary"
@@ -452,6 +472,7 @@ export function TerminalsPage({
                       type="button"
                       onClick={() => {
                         setEditing(device);
+                        setPrefill(null);
                         setModalOpen(true);
                       }}
                       className="btn-secondary !px-2.5 !py-1.5 !text-xs"
@@ -647,7 +668,11 @@ export function TerminalsPage({
       <DeviceFormModal
         open={modalOpen}
         initial={editing}
-        onClose={() => setModalOpen(false)}
+        prefill={prefill}
+        onClose={() => {
+          setModalOpen(false);
+          setPrefill(null);
+        }}
         onSubmit={handleSaveDevice}
       />
     </div>

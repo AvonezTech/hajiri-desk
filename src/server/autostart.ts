@@ -56,6 +56,15 @@ export function getAutostartStatus(): AutostartStatus {
   };
 }
 
+function escapeXml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
 export function enableAutostart(options: { port?: number; host?: string; dbPath?: string } = {}): AutostartStatus {
   const { mechanism, filePath } = getStartupTarget();
   if (!filePath) {
@@ -94,7 +103,7 @@ WantedBy=default.target
       // Systemd user session may not be active in SSH/container; unit file is still installed
     }
   } else if (process.platform === 'darwin') {
-    const argXml = [nodeBin, ...args].map((a) => `      <string>${a}</string>`).join('\n');
+    const argXml = [nodeBin, ...args].map((a) => `      <string>${escapeXml(a)}</string>`).join('\n');
     const plist = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">

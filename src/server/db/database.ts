@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { isIP } from 'node:net';
 import path from 'node:path';
 import initSqlJs, { type Database, type SqlJsStatic } from 'sql.js';
@@ -7,12 +7,31 @@ import {
   DEFAULT_SETTINGS,
   type AppSettings,
   type AttendanceLogRecord,
+  type AuthStatusInfo,
   type DeviceInput,
   type DeviceRecord,
+  type RecoverySettingsInfo,
   type SyncRunLog,
   type ZkFingerprint,
   type ZkUser,
 } from '../../shared/types';
+import { parsePairingCode } from '../hajiri/pairing';
+
+const RECOVERY_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+
+function normalizeRecoveryKey(input: string): string {
+  const cleaned = input.toUpperCase().replace(/[\s-]+/g, '');
+  return cleaned.startsWith('HDK') && cleaned.length > 16 ? cleaned.slice(3) : cleaned;
+}
+
+function safeInt(value: unknown, fallback: number, min?: number, max?: number): number {
+  const n = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  let intVal = Math.round(n);
+  if (min !== undefined && intVal < min) intVal = min;
+  if (max !== undefined && intVal > max) intVal = max;
+  return intVal;
+}
 
 let sqlModulePromise: Promise<SqlJsStatic> | null = null;
 
@@ -142,7 +161,10 @@ export class LocalDatabase {
       CREATE TABLE IF NOT EXISTS local_auth (
         id INTEGER PRIMARY KEY CHECK (id = 1),
         salt TEXT NOT NULL,
-        password_hash TEXT NOT NULL
+        password_hash TEXT NOT NULL,
+        recovery_salt TEXT,
+        recovery_hash TEXT,
+        recovery_created_at TEXT
       );
 
       CREATE TABLE IF NOT EXISTS devices (
@@ -236,6 +258,20 @@ export class LocalDatabase {
         details TEXT
       );
     `);
+
+    // Backwards-compatible column migrations for existing local_auth tables
+    const authColumns = new Set(
+      this.queryAll<{ name: string }>('PRAGMA table_info(local_auth)').map((col) => String(col.name))
+    );
+    if (!authColumns.has('recovery_salt')) {
+      this.db.run('ALTER TABLE local_auth ADD COLUMN recovery_salt TEXT');
+    }
+    if (!authColumns.has('recovery_hash')) {
+      this.db.run('ALTER TABLE local_auth ADD COLUMN recovery_hash TEXT');
+    }
+    if (!authColumns.has('recovery_created_at')) {
+      this.db.run('ALTER TABLE local_auth ADD COLUMN recovery_created_at TEXT');
+    }
   }
 
   persist(): void {
@@ -277,7 +313,17 @@ export class LocalDatabase {
       const users = read('users');
       const fingerprints = read('fingerprints');
       const attendance = read('attendance_records');
-      const backupSettings = Object.fromEntries(settings.map((row) => [String(row.key), JSON.parse(String(row.value))])) as Partial<AppSettings>;
+      const parsedEntries: Array<[string, unknown]> = [];
+      for (const row of settings) {
+        const key = String(row.key);
+        if (!(key in DEFAULT_SETTINGS)) continue;
+        try {
+          parsedEntries.push([key, JSON.parse(String(row.value))]);
+        } catch {
+          parsedEntries.push([key, String(row.value)]);
+        }
+      }
+      const backupSettings = Object.fromEntries(parsedEntries) as Partial<AppSettings>;
       const current = this.getSettings();
       if (current.hajiriApiKey && backupSettings.hajiriApiKey && current.hajiriApiKey !== backupSettings.hajiriApiKey) {
         throw new Error('This backup belongs to a different Hajiri connection.');
@@ -285,11 +331,27 @@ export class LocalDatabase {
       if (!current.hajiriApiKey) this.updateSettings(backupSettings);
       const localIds = new Map<number, number>();
       for (const row of devices) {
-        const saved = this.upsertDevice(row as unknown as DeviceInput);
+        const saved = this.upsertDevice({
+          remote_id: row.remote_id == null ? null : Number(row.remote_id),
+          name: row.name ? String(row.name) : undefined,
+          serial_number: row.serial_number == null ? null : String(row.serial_number),
+          ip: String(row.ip),
+          port: safeInt(row.port, 4370, 1, 65535),
+          timeout: safeInt(row.timeout, 15, 2, 300),
+          password: safeInt(row.password, 0, 0),
+          force_udp: Boolean(row.force_udp),
+          ommit_ping: Boolean(row.ommit_ping),
+          encoding: row.encoding ? String(row.encoding) : 'UTF-8',
+          is_active: row.is_active === undefined ? true : Boolean(row.is_active),
+          is_simulated: Boolean(row.is_simulated),
+        });
         localIds.set(Number(row.id), saved.id);
       }
       this.upsertUsers(users.map((row) => ({ ...row, is_active: Boolean(row.is_active) })) as unknown as ZkUser[]);
-      this.upsertFingerprints(fingerprints as unknown as ZkFingerprint[]);
+      const syncedFps = fingerprints.filter((row) => Boolean(row.synced)) as unknown as ZkFingerprint[];
+      const unsyncedFps = fingerprints.filter((row) => !row.synced) as unknown as ZkFingerprint[];
+      if (syncedFps.length > 0) this.upsertFingerprints(syncedFps, true);
+      if (unsyncedFps.length > 0) this.upsertFingerprints(unsyncedFps, false);
       const result = this.insertAttendanceBatch(attendance.map((row) => ({
         device_id: row.device_id == null ? null : localIds.get(Number(row.device_id)) ?? null,
         device_remote_id: row.device_remote_id == null ? null : Number(row.device_remote_id),
@@ -355,10 +417,122 @@ export class LocalDatabase {
     return timingSafeEqual(expected, actual);
   }
 
+  hasRecoveryKey(): boolean {
+    const row = this.queryOne<{ recovery_hash: string | null }>(
+      'SELECT recovery_hash FROM local_auth WHERE id = 1'
+    );
+    return Boolean(row?.recovery_hash);
+  }
+
+  generateRecoveryKey(): string {
+    if (!this.hasLocalPassword()) {
+      throw new Error('Set a Desk password before generating a recovery key.');
+    }
+    const bytes = randomBytes(16);
+    let raw = '';
+    for (let i = 0; i < 16; i++) {
+      raw += RECOVERY_ALPHABET[bytes[i] % RECOVERY_ALPHABET.length];
+    }
+    const formatted = `HDK-${raw.slice(0, 4)}-${raw.slice(4, 8)}-${raw.slice(8, 12)}-${raw.slice(12, 16)}`;
+    const salt = randomBytes(32).toString('hex');
+    const hash = scryptSync(`HDK:${raw}`, salt, 64).toString('hex');
+    const createdAt = new Date().toISOString();
+    this.exec(
+      'UPDATE local_auth SET recovery_salt = ?, recovery_hash = ?, recovery_created_at = ? WHERE id = 1',
+      [salt, hash, createdAt]
+    );
+    this.persist();
+    return formatted;
+  }
+
+  revokeRecoveryKey(): void {
+    this.exec(
+      'UPDATE local_auth SET recovery_salt = NULL, recovery_hash = NULL, recovery_created_at = NULL WHERE id = 1'
+    );
+    this.persist();
+  }
+
+  verifyRecoveryKey(candidateKey: string): boolean {
+    if (typeof candidateKey !== 'string' || !candidateKey.trim()) return false;
+    const row = this.queryOne<{ recovery_salt: string | null; recovery_hash: string | null }>(
+      'SELECT recovery_salt, recovery_hash FROM local_auth WHERE id = 1'
+    );
+    if (!row?.recovery_salt || !row?.recovery_hash) return false;
+    const normalized = normalizeRecoveryKey(candidateKey);
+    if (normalized.length !== 16) return false;
+    const expected = Buffer.from(row.recovery_hash, 'hex');
+    const actual = scryptSync(`HDK:${normalized}`, row.recovery_salt, expected.length);
+    return timingSafeEqual(expected, actual);
+  }
+
+  verifyPairingRecoverySecret(codeOrKey: string): boolean {
+    if (typeof codeOrKey !== 'string' || !codeOrKey.trim()) return false;
+    const settings = this.getSettings();
+    const expectedKey = settings.hajiriApiKey.trim();
+    if (!settings.allowPairingCodeRecovery || !expectedKey) {
+      return false;
+    }
+
+    let candidateKey = codeOrKey.trim();
+    let candidateUrl: string | null = null;
+    if (/^(hajiridesk|https?):\/\//i.test(candidateKey) || candidateKey.length > 40) {
+      try {
+        const parsed = parsePairingCode(candidateKey);
+        if (parsed.hajiriApiKey) {
+          candidateKey = parsed.hajiriApiKey;
+          candidateUrl = parsed.hajiriBaseUrl;
+        }
+      } catch {
+        // Treat input as direct API key / Sanctum token
+      }
+    }
+
+    if (!candidateKey) return false;
+
+    if (candidateUrl && settings.hajiriBaseUrl.trim()) {
+      const normalizeUrl = (u: string) => u.trim().replace(/\/+$/, '').toLowerCase();
+      if (normalizeUrl(candidateUrl) !== normalizeUrl(settings.hajiriBaseUrl)) {
+        return false;
+      }
+    }
+
+    const expectedDigest = createHash('sha256').update(expectedKey, 'utf8').digest();
+    const candidateDigest = createHash('sha256').update(candidateKey, 'utf8').digest();
+    return timingSafeEqual(expectedDigest, candidateDigest);
+  }
+
+  getAuthStatus(authenticated: boolean): AuthStatusInfo {
+    const settings = this.getSettings();
+    return {
+      setupRequired: !this.hasLocalPassword(),
+      authenticated,
+      passwordHint: settings.passwordHint || '',
+      recoveryMethods: {
+        recoveryKey: this.hasRecoveryKey(),
+        pairingCode: Boolean(settings.allowPairingCodeRecovery && settings.hajiriApiKey.trim()),
+      },
+    };
+  }
+
+  getRecoverySettings(): RecoverySettingsInfo {
+    const settings = this.getSettings();
+    const row = this.queryOne<{ recovery_hash: string | null; recovery_created_at: string | null }>(
+      'SELECT recovery_hash, recovery_created_at FROM local_auth WHERE id = 1'
+    );
+    return {
+      hasRecoveryKey: Boolean(row?.recovery_hash),
+      recoveryCreatedAt: row?.recovery_created_at ? String(row.recovery_created_at) : null,
+      allowPairingCodeRecovery: Boolean(settings.allowPairingCodeRecovery),
+      hasPairedOrganizationKey: Boolean(settings.hajiriApiKey.trim()),
+      passwordHint: settings.passwordHint || '',
+    };
+  }
+
   getSettings(): AppSettings {
     const rows = this.queryAll<{ key: string; value: string }>('SELECT key, value FROM settings');
     const merged: Record<string, unknown> = { ...DEFAULT_SETTINGS };
     for (const row of rows) {
+      if (!(row.key in DEFAULT_SETTINGS)) continue;
       try {
         merged[row.key] = JSON.parse(row.value);
       } catch {
@@ -370,7 +544,62 @@ export class LocalDatabase {
 
   updateSettings(patch: Partial<AppSettings>): AppSettings {
     const current = this.getSettings();
-    const next: AppSettings = { ...current, ...patch };
+    const raw = (patch && typeof patch === 'object' ? patch : {}) as Partial<AppSettings>;
+
+    const next: AppSettings = {
+      hajiriBaseUrl:
+        raw.hajiriBaseUrl !== undefined
+          ? String(raw.hajiriBaseUrl).trim() || current.hajiriBaseUrl
+          : current.hajiriBaseUrl,
+      hajiriApiKey:
+        raw.hajiriApiKey !== undefined ? String(raw.hajiriApiKey).trim() : current.hajiriApiKey,
+      allowInsecureTls:
+        raw.allowInsecureTls !== undefined
+          ? Boolean(raw.allowInsecureTls)
+          : current.allowInsecureTls,
+      autoSyncEnabled:
+        raw.autoSyncEnabled !== undefined ? Boolean(raw.autoSyncEnabled) : current.autoSyncEnabled,
+      autoSyncIntervalMinutes:
+        raw.autoSyncIntervalMinutes !== undefined
+          ? safeInt(raw.autoSyncIntervalMinutes, current.autoSyncIntervalMinutes, 1, 1440)
+          : current.autoSyncIntervalMinutes,
+      syncDeviceClock:
+        raw.syncDeviceClock !== undefined ? Boolean(raw.syncDeviceClock) : current.syncDeviceClock,
+      clockDriftThresholdSeconds:
+        raw.clockDriftThresholdSeconds !== undefined
+          ? safeInt(raw.clockDriftThresholdSeconds, current.clockDriftThresholdSeconds, 5, 86400)
+          : current.clockDriftThresholdSeconds,
+      clearAttendanceAfterSync:
+        raw.clearAttendanceAfterSync !== undefined
+          ? Boolean(raw.clearAttendanceAfterSync)
+          : current.clearAttendanceAfterSync,
+      beepOnSync: raw.beepOnSync !== undefined ? Boolean(raw.beepOnSync) : current.beepOnSync,
+      syncUsersToDevice:
+        raw.syncUsersToDevice !== undefined
+          ? Boolean(raw.syncUsersToDevice)
+          : current.syncUsersToDevice,
+      syncFingerprintsToDevice:
+        raw.syncFingerprintsToDevice !== undefined
+          ? Boolean(raw.syncFingerprintsToDevice)
+          : current.syncFingerprintsToDevice,
+      pushFingerprintsToServer:
+        raw.pushFingerprintsToServer !== undefined
+          ? Boolean(raw.pushFingerprintsToServer)
+          : current.pushFingerprintsToServer,
+      pullDevicesFromServer:
+        raw.pullDevicesFromServer !== undefined
+          ? Boolean(raw.pullDevicesFromServer)
+          : current.pullDevicesFromServer,
+      allowPairingCodeRecovery:
+        raw.allowPairingCodeRecovery !== undefined
+          ? Boolean(raw.allowPairingCodeRecovery)
+          : current.allowPairingCodeRecovery,
+      passwordHint:
+        raw.passwordHint !== undefined
+          ? String(raw.passwordHint).trim().slice(0, 120)
+          : current.passwordHint,
+    };
+
     for (const [key, value] of Object.entries(next)) {
       this.exec(
         'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
@@ -490,9 +719,9 @@ export class LocalDatabase {
           input.name?.trim() || existing.name,
           input.serial_number ?? null,
           trimmedIp,
-          port ?? existing.port,
-          input.timeout ?? existing.timeout,
-          input.password ?? existing.password,
+          safeInt(port ?? existing.port, existing.port, 1, 65535),
+          safeInt(input.timeout ?? existing.timeout, existing.timeout, 2, 300),
+          safeInt(input.password ?? existing.password, existing.password, 0),
           (input.force_udp ?? existing.force_udp) ? 1 : 0,
           (input.ommit_ping ?? existing.ommit_ping) ? 1 : 0,
           input.encoding || existing.encoding,
@@ -515,9 +744,9 @@ export class LocalDatabase {
         input.name?.trim() || `Terminal ${trimmedIp}`,
         input.serial_number ?? null,
         trimmedIp,
-        port ?? 4370,
-        input.timeout ?? 15,
-        input.password ?? 0,
+        safeInt(port ?? 4370, 4370, 1, 65535),
+        safeInt(input.timeout ?? 15, 15, 2, 300),
+        safeInt(input.password ?? 0, 0, 0),
         input.force_udp ? 1 : 0,
         input.ommit_ping ? 1 : 0,
         input.encoding || 'UTF-8',
@@ -545,7 +774,11 @@ export class LocalDatabase {
     const address = patch.ip !== undefined
       ? normalizeDeviceAddress(patch.ip, patch.port ?? existing.port)
       : { ip: existing.ip, port: patch.port ?? existing.port };
-    const nextIp = address.ip;
+    const nextIp = address.ip || existing.ip;
+    const ipConflict = this.getDeviceByIp(nextIp);
+    if (ipConflict && ipConflict.id !== id) {
+      throw new Error(`Another terminal (${ipConflict.name}) is already configured with IP ${nextIp}.`);
+    }
     const nextSimulated =
       patch.is_simulated !== undefined
         ? patch.is_simulated
@@ -574,12 +807,12 @@ export class LocalDatabase {
        WHERE id = ?`,
       [
         patch.remote_id !== undefined ? patch.remote_id : existing.remote_id,
-        patch.name !== undefined ? patch.name.trim() : existing.name,
+        patch.name !== undefined ? patch.name.trim() || existing.name : existing.name,
         patch.serial_number !== undefined ? patch.serial_number : existing.serial_number,
         nextIp,
-        address.port,
-        patch.timeout !== undefined ? patch.timeout : existing.timeout,
-        patch.password !== undefined ? patch.password : existing.password,
+        safeInt(address.port, existing.port, 1, 65535),
+        patch.timeout !== undefined ? safeInt(patch.timeout, existing.timeout, 2, 300) : existing.timeout,
+        patch.password !== undefined ? safeInt(patch.password, existing.password, 0) : existing.password,
         (patch.force_udp !== undefined ? patch.force_udp : existing.force_udp) ? 1 : 0,
         (patch.ommit_ping !== undefined ? patch.ommit_ping : existing.ommit_ping) ? 1 : 0,
         patch.encoding !== undefined ? patch.encoding : existing.encoding,
@@ -607,6 +840,22 @@ export class LocalDatabase {
   }
 
   // ==================== Users ====================
+
+  getUserByUserId(userId: string): ZkUser | null {
+    const r = this.queryOne('SELECT * FROM users WHERE user_id = ?', [String(userId)]);
+    if (!r) return null;
+    return {
+      uid: Number(r.uid),
+      user_id: String(r.user_id),
+      name: String(r.name),
+      privilege: Number(r.privilege),
+      password: String(r.password || ''),
+      group_id: String(r.group_id || ''),
+      card: Number(r.card || 0),
+      email: r.email ? String(r.email) : null,
+      is_active: Boolean(r.is_active),
+    };
+  }
 
   listUsers(search?: string): ZkUser[] {
     const params: unknown[] = [];
@@ -869,13 +1118,13 @@ export class LocalDatabase {
       conditions.push('a.user_id = ?');
       params.push(query.user_id);
     }
-    if (query.device_id !== undefined) {
+    if (query.device_id !== undefined && Number.isFinite(query.device_id)) {
       conditions.push('a.device_id = ?');
-      params.push(query.device_id);
+      params.push(Math.trunc(query.device_id));
     }
-    if (query.punch !== undefined) {
+    if (query.punch !== undefined && Number.isFinite(query.punch)) {
       conditions.push('a.punch = ?');
-      params.push(query.punch);
+      params.push(Math.trunc(query.punch));
     }
     if (query.synced === 'synced') {
       conditions.push('a.synced = 1');
@@ -902,8 +1151,11 @@ export class LocalDatabase {
     );
     const total = Number(totalRow?.c ?? 0);
 
-    const perPage = query.perPage === 0 ? Math.max(total, 1) : Math.min(Math.max(query.perPage ?? 50, 1), 10000);
-    const page = Math.max(query.page ?? 1, 1);
+    const perPage =
+      query.perPage === 0
+        ? Math.max(total, 1)
+        : safeInt(query.perPage ?? 50, 50, 1, 10000);
+    const page = safeInt(query.page ?? 1, 1, 1);
     const offset = (page - 1) * perPage;
 
     const rows = this.queryAll(
@@ -1015,7 +1267,8 @@ export class LocalDatabase {
   }
 
   listSyncLogs(limit = 50): SyncRunLog[] {
-    return this.queryAll('SELECT * FROM sync_logs ORDER BY id DESC LIMIT ?', [limit]).map((r) =>
+    const safeLimit = safeInt(limit, 50, 1, 500);
+    return this.queryAll('SELECT * FROM sync_logs ORDER BY id DESC LIMIT ?', [safeLimit]).map((r) =>
       this.mapSyncLog(r)
     );
   }

@@ -39,16 +39,66 @@ export function createExpressApp(
   const sessions = new Map<string, number>();
   const loginAttempts = new Map<string, { count: number; until: number }>();
   const cookieName = 'hajiri_desk_session';
+
+  const pruneAuthMaps = () => {
+    const now = Date.now();
+    for (const [token, expiresAt] of sessions.entries()) {
+      if (expiresAt < now) sessions.delete(token);
+    }
+    for (const [addr, attempt] of loginAttempts.entries()) {
+      if (attempt.until < now) loginAttempts.delete(addr);
+    }
+  };
+
   const getSession = (req: Request): string | null => {
     const cookie = req.headers.cookie?.split(';').map((part) => part.trim()).find((part) => part.startsWith(`${cookieName}=`));
     const token = cookie?.slice(cookieName.length + 1);
-    if (!token || (sessions.get(token) ?? 0) < Date.now()) return null;
+    if (!token) return null;
+    const expiresAt = sessions.get(token);
+    if (!expiresAt || expiresAt < Date.now()) {
+      sessions.delete(token);
+      return null;
+    }
     return token;
   };
+
   const issueSession = (res: Response) => {
+    pruneAuthMaps();
     const token = randomBytes(32).toString('hex');
     sessions.set(token, Date.now() + 8 * 60 * 60 * 1000);
     res.setHeader('Set-Cookie', `${cookieName}=${token}; HttpOnly; SameSite=Strict; Path=/api; Max-Age=28800`);
+  };
+
+  const checkRateLimit = (address: string, res: Response): boolean => {
+    pruneAuthMaps();
+    const attempt = loginAttempts.get(address);
+    if (attempt && attempt.count >= 5 && attempt.until > Date.now()) {
+      res.status(429).json({ success: false, message: 'Too many attempts. Try again in 15 minutes.' });
+      return false;
+    }
+    return true;
+  };
+
+  const recordFailedAttempt = (address: string) => {
+    const attempt = loginAttempts.get(address);
+    loginAttempts.set(address, {
+      count: (attempt?.until ?? 0) > Date.now() ? attempt!.count + 1 : 1,
+      until: Date.now() + 15 * 60 * 1000,
+    });
+  };
+
+  const parseRouteId = (raw: string | string[]): number => {
+    const id = Number(raw);
+    if (!Number.isInteger(id) || id <= 0) {
+      throw new Error(`Invalid resource ID "${raw}".`);
+    }
+    return id;
+  };
+
+  const parseOptionalInt = (raw: unknown): number | undefined => {
+    if (raw === undefined || raw === null || raw === '') return undefined;
+    const n = Number(raw);
+    return Number.isFinite(n) ? Math.trunc(n) : undefined;
   };
 
   app.use('/api', (req, res, next) => {
@@ -69,7 +119,10 @@ export function createExpressApp(
   });
 
   app.get('/api/auth/status', (req, res) => {
-    res.json({ success: true, data: { setupRequired: !db.hasLocalPassword(), authenticated: Boolean(getSession(req)) } });
+    res.json({
+      success: true,
+      data: db.getAuthStatus(Boolean(getSession(req))),
+    });
   });
 
   app.post('/api/auth/setup', (req, res) => {
@@ -84,8 +137,9 @@ export function createExpressApp(
     }
     try {
       db.setLocalPassword(String(req.body?.password ?? ''));
+      const recoveryKey = db.generateRecoveryKey();
       issueSession(res);
-      res.json({ success: true });
+      res.json({ success: true, data: { recoveryKey } });
     } catch (error) {
       res.status(422).json({ success: false, message: error instanceof Error ? error.message : String(error) });
     }
@@ -93,19 +147,60 @@ export function createExpressApp(
 
   app.post('/api/auth/login', (req, res) => {
     const address = req.socket.remoteAddress ?? 'unknown';
-    const attempt = loginAttempts.get(address);
-    if (attempt && attempt.count >= 5 && attempt.until > Date.now()) {
-      res.status(429).json({ success: false, message: 'Too many attempts. Try again in 15 minutes.' });
-      return;
-    }
+    if (!checkRateLimit(address, res)) return;
     if (!db.verifyLocalPassword(String(req.body?.password ?? ''))) {
-      loginAttempts.set(address, { count: (attempt?.until ?? 0) > Date.now() ? attempt!.count + 1 : 1, until: Date.now() + 15 * 60 * 1000 });
+      recordFailedAttempt(address);
       res.status(401).json({ success: false, message: 'Incorrect Desk password.' });
       return;
     }
     loginAttempts.delete(address);
     issueSession(res);
     res.json({ success: true });
+  });
+
+  app.post('/api/auth/recover', (req, res) => {
+    if (!db.hasLocalPassword()) {
+      res.status(409).json({ success: false, message: 'No Desk password is set yet. Complete initial setup first.' });
+      return;
+    }
+    const address = req.socket.remoteAddress ?? 'unknown';
+    if (!checkRateLimit(address, res)) return;
+
+    const method = String(req.body?.method ?? '');
+    const secret = String(req.body?.secret ?? '');
+    const newPassword = String(req.body?.newPassword ?? '');
+
+    if (method !== 'recovery-key' && method !== 'pairing-code') {
+      res.status(422).json({ success: false, message: 'Choose a valid password recovery method.' });
+      return;
+    }
+
+    const verified =
+      method === 'recovery-key'
+        ? db.verifyRecoveryKey(secret)
+        : db.verifyPairingRecoverySecret(secret);
+
+    if (!verified) {
+      recordFailedAttempt(address);
+      res.status(401).json({
+        success: false,
+        message:
+          method === 'recovery-key'
+            ? 'Invalid recovery key. Check the 16-character HDK recovery key saved from Settings.'
+            : 'Pairing code or API key does not match the organization connected to this Desk.',
+      });
+      return;
+    }
+
+    try {
+      db.setLocalPassword(newPassword);
+      sessions.clear();
+      loginAttempts.delete(address);
+      issueSession(res);
+      res.json({ success: true });
+    } catch (error) {
+      res.status(422).json({ success: false, message: error instanceof Error ? error.message : String(error) });
+    }
   });
 
   app.use('/api', (req, res, next) => {
@@ -138,15 +233,49 @@ export function createExpressApp(
     }
   });
 
+  app.get('/api/auth/recovery', (_req, res) => {
+    res.json({ success: true, data: db.getRecoverySettings() });
+  });
+
+  app.post('/api/auth/recovery-key', (req, res) => {
+    if (!db.verifyLocalPassword(String(req.body?.currentPassword ?? ''))) {
+      res.status(401).json({ success: false, message: 'Enter your current Desk password to generate a recovery key.' });
+      return;
+    }
+    try {
+      const recoveryKey = db.generateRecoveryKey();
+      res.json({
+        success: true,
+        data: {
+          recoveryKey,
+          ...db.getRecoverySettings(),
+        },
+      });
+    } catch (error) {
+      res.status(422).json({ success: false, message: error instanceof Error ? error.message : String(error) });
+    }
+  });
+
+  app.delete('/api/auth/recovery-key', (req, res) => {
+    if (!db.verifyLocalPassword(String(req.body?.currentPassword ?? ''))) {
+      res.status(401).json({ success: false, message: 'Enter your current Desk password to disable the recovery key.' });
+      return;
+    }
+    db.revokeRecoveryKey();
+    res.json({ success: true, data: db.getRecoverySettings() });
+  });
+
   app.get('/api/backup', (_req, res) => {
     res.setHeader('Content-Type', 'application/vnd.sqlite3');
     res.setHeader('Content-Disposition', `attachment; filename="hajiri-desk-${new Date().toISOString().slice(0, 10)}.sqlite"`);
     res.send(db.exportBackup());
   });
 
-  app.post('/api/backup/import', express.raw({ type: 'application/vnd.sqlite3', limit: '100mb' }), async (req, res) => {
+  app.post('/api/backup/import', express.raw({ type: '*/*', limit: '100mb' }), async (req, res) => {
     try {
-      if (!Buffer.isBuffer(req.body)) throw new Error('Choose a Hajiri Desk .sqlite backup file.');
+      if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
+        throw new Error('Choose a Hajiri Desk .sqlite backup file.');
+      }
       const result = await db.importBackup(req.body);
       syncEngine.configureScheduler();
       res.json({ success: true, data: result });
@@ -503,7 +632,7 @@ export function createExpressApp(
   app.patch(
     '/api/devices/:id',
     wrap(async (req, res) => {
-      const id = Number(req.params.id);
+      const id = parseRouteId(req.params.id);
       const existing = db.getDeviceById(id);
       if (!existing) {
         res.status(404).json({ success: false, message: 'Device not found' });
@@ -525,7 +654,7 @@ export function createExpressApp(
   app.delete(
     '/api/devices/:id',
     wrap(async (req, res) => {
-      const id = Number(req.params.id);
+      const id = parseRouteId(req.params.id);
       await syncEngine.stopLiveMonitor(id);
       const deleted = db.deleteDevice(id);
       if (!deleted) {
@@ -539,7 +668,7 @@ export function createExpressApp(
   app.post(
     '/api/devices/:id/test',
     wrap(async (req, res) => {
-      const id = Number(req.params.id);
+      const id = parseRouteId(req.params.id);
       const info = await syncEngine.testDeviceConnection(id);
       res.json({ success: true, data: info });
     })
@@ -548,8 +677,8 @@ export function createExpressApp(
   app.post(
     '/api/devices/:id/beep',
     wrap(async (req, res) => {
-      const id = Number(req.params.id);
-      const voiceIndex = Number(req.body?.voiceIndex ?? 24);
+      const id = parseRouteId(req.params.id);
+      const voiceIndex = parseOptionalInt(req.body?.voiceIndex) ?? 24;
       await syncEngine.beepDevice(id, voiceIndex);
       res.json({ success: true });
     })
@@ -558,7 +687,7 @@ export function createExpressApp(
   app.post(
     '/api/devices/:id/sync-clock',
     wrap(async (req, res) => {
-      const id = Number(req.params.id);
+      const id = parseRouteId(req.params.id);
       const result = await syncEngine.syncDeviceClock(id);
       res.json({ success: true, data: result });
     })
@@ -567,7 +696,7 @@ export function createExpressApp(
   app.post(
     '/api/devices/:id/sync',
     wrap(async (req, res) => {
-      const id = Number(req.params.id);
+      const id = parseRouteId(req.params.id);
       const pullOnly = Boolean(req.body?.pullOnly);
       const log = await syncEngine.syncDevice(id, pullOnly ? 'device-pull' : 'manual', { pullOnly });
       res.json({ success: true, data: log });
@@ -577,7 +706,7 @@ export function createExpressApp(
   app.post(
     '/api/devices/:id/live/start',
     wrap(async (req, res) => {
-      const id = Number(req.params.id);
+      const id = parseRouteId(req.params.id);
       await syncEngine.startLiveMonitor(id);
       res.json({ success: true, liveDeviceIds: syncEngine.getStatus().liveDeviceIds });
     })
@@ -586,7 +715,7 @@ export function createExpressApp(
   app.post(
     '/api/devices/:id/live/stop',
     wrap(async (req, res) => {
-      const id = Number(req.params.id);
+      const id = parseRouteId(req.params.id);
       await syncEngine.stopLiveMonitor(id);
       res.json({ success: true, liveDeviceIds: syncEngine.getStatus().liveDeviceIds });
     })
@@ -595,15 +724,15 @@ export function createExpressApp(
   app.post(
     '/api/devices/:id/simulate-punch',
     wrap((req, res) => {
-      const id = Number(req.params.id);
+      const id = parseRouteId(req.params.id);
       const device = db.getDeviceById(id);
       if (!device || !isSimulatedDevice(device)) {
         res.status(400).json({ success: false, message: 'Device is not a simulator terminal' });
         return;
       }
       const userId = String(req.body?.user_id || '1');
-      const punch = Number(req.body?.punch ?? 0);
-      const status = Number(req.body?.status ?? 1);
+      const punch = parseOptionalInt(req.body?.punch) ?? 0;
+      const status = parseOptionalInt(req.body?.status) ?? 1;
       const record = injectSimulatedPunch(`${device.id}:${device.ip}`, {
         user_id: userId,
         punch,
@@ -626,7 +755,7 @@ export function createExpressApp(
   app.post(
     '/api/sync/push-unsynced',
     wrap(async (req, res) => {
-      const deviceId = req.body?.device_id ? Number(req.body.device_id) : undefined;
+      const deviceId = parseOptionalInt(req.body?.device_id);
       const run = db.createSyncLog({
         device_id: deviceId ?? null,
         device_name: deviceId ? db.getDeviceById(deviceId)?.name ?? null : 'All staged records',
@@ -664,7 +793,8 @@ export function createExpressApp(
   app.get(
     '/api/sync/logs',
     wrap((req, res) => {
-      const limit = Math.min(Math.max(Number(req.query.limit ?? 60), 1), 300);
+      const rawLimit = parseOptionalInt(req.query.limit) ?? 60;
+      const limit = Math.min(Math.max(rawLimit, 1), 300);
       res.json({ success: true, data: db.listSyncLogs(limit) });
     })
   );
@@ -677,13 +807,13 @@ export function createExpressApp(
       const result = db.queryAttendance({
         search: req.query.search ? String(req.query.search) : undefined,
         user_id: req.query.user_id ? String(req.query.user_id) : undefined,
-        device_id: req.query.device_id ? Number(req.query.device_id) : undefined,
-        punch: req.query.punch !== undefined && req.query.punch !== '' ? Number(req.query.punch) : undefined,
+        device_id: parseOptionalInt(req.query.device_id),
+        punch: parseOptionalInt(req.query.punch),
         synced: (req.query.synced as 'all' | 'synced' | 'unsynced') || 'all',
         from: req.query.from ? String(req.query.from) : undefined,
         to: req.query.to ? String(req.query.to) : undefined,
-        page: req.query.page ? Number(req.query.page) : 1,
-        perPage: req.query.perPage ? Number(req.query.perPage) : 50,
+        page: parseOptionalInt(req.query.page) ?? 1,
+        perPage: parseOptionalInt(req.query.perPage) ?? 50,
       });
       res.json({ success: true, ...result });
     })
@@ -694,11 +824,9 @@ export function createExpressApp(
     wrap((req, res) => {
       const result = db.queryAttendance({
         search: req.query.search ? String(req.query.search) : undefined,
-        device_id: req.query.device_id ? Number(req.query.device_id) : undefined,
-        punch:
-          req.query.punch !== undefined && req.query.punch !== ''
-            ? Number(req.query.punch)
-            : undefined,
+        user_id: req.query.user_id ? String(req.query.user_id) : undefined,
+        device_id: parseOptionalInt(req.query.device_id),
+        punch: parseOptionalInt(req.query.punch),
         synced: (req.query.synced as 'all' | 'synced' | 'unsynced') || 'all',
         from: req.query.from ? String(req.query.from) : undefined,
         to: req.query.to ? String(req.query.to) : undefined,
@@ -708,7 +836,7 @@ export function createExpressApp(
 
       const escape = (v: unknown) => {
         const s = String(v ?? '');
-        return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+        return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
       };
 
       const header = [

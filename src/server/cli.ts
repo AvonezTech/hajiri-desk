@@ -2,6 +2,7 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import readline from 'node:readline/promises';
 import { disableAutostart, enableAutostart, getAutostartStatus } from './autostart';
 import { LocalDatabase } from './db/database';
 import { HajiriApiClient } from './hajiri/client';
@@ -53,11 +54,13 @@ Commands:
   (default)             Start Hajiri Desk and open the web console in your browser
   scan                  Scan the local LAN for ZKTeco terminals (port 4370) and exit
   sync                  Run one incremental sync across all active terminals and exit
+  reset-password        Set or reset the local Desk password on this computer (keeps all data)
   autostart <on|off|status>
                         Enable/disable starting Hajiri Desk automatically on login
 
 Options:
       --pair <code>     1-step setup using the pairing code from Hajiri Filament (Dev → Devices)
+      --password <pwd>  New password for 'reset-password' (12–256 chars; prompts if omitted)
   -p, --port <port>     Port to listen on (default: 4377 or HAJIRI_DESK_PORT)
   -H, --host <host>     Host interface to bind (default: 127.0.0.1; use 0.0.0.0 for LAN access)
       --db <path>       Path to SQLite database file (default: OS user data directory)
@@ -78,9 +81,10 @@ Examples:
 }
 
 interface ParsedArgs {
-  command: 'serve' | 'scan' | 'sync' | 'autostart';
+  command: 'serve' | 'scan' | 'sync' | 'autostart' | 'reset-password';
   autostartAction?: 'on' | 'off' | 'status';
   pairCode?: string;
+  password?: string;
   port?: number;
   host?: string;
   dbPath?: string;
@@ -92,7 +96,7 @@ interface ParsedArgs {
   version: boolean;
 }
 
-function parseArgs(argv: string[]): ParsedArgs {
+export function parseArgs(argv: string[]): ParsedArgs {
   const parsed: ParsedArgs = {
     command: 'serve',
     open: true,
@@ -100,13 +104,25 @@ function parseArgs(argv: string[]): ParsedArgs {
     version: false,
   };
 
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i];
-    if (arg === 'scan' || arg === 'sync' || arg === 'serve') {
+  // Normalize --flag=value into ['--flag', 'value']
+  const tokens: string[] = [];
+  for (const raw of argv) {
+    const eqIdx = raw.startsWith('--') ? raw.indexOf('=') : -1;
+    if (eqIdx > 2) {
+      tokens.push(raw.slice(0, eqIdx), raw.slice(eqIdx + 1));
+    } else {
+      tokens.push(raw);
+    }
+  }
+
+  for (let i = 0; i < tokens.length; i++) {
+    const arg = tokens[i];
+    const hasNext = i + 1 < tokens.length;
+    if (arg === 'scan' || arg === 'sync' || arg === 'serve' || arg === 'reset-password') {
       parsed.command = arg;
     } else if (arg === 'autostart') {
       parsed.command = 'autostart';
-      const next = argv[i + 1];
+      const next = tokens[i + 1];
       if (next === 'on' || next === 'off' || next === 'status') {
         parsed.autostartAction = next;
         i++;
@@ -119,20 +135,26 @@ function parseArgs(argv: string[]): ParsedArgs {
       parsed.version = true;
     } else if (arg === '--no-open' || arg === '--headless') {
       parsed.open = false;
-    } else if (arg === '--pair' && argv[i + 1]) {
-      parsed.pairCode = argv[++i];
-    } else if ((arg === '-p' || arg === '--port') && argv[i + 1]) {
-      parsed.port = Number(argv[++i]);
-    } else if ((arg === '-H' || arg === '--host') && argv[i + 1]) {
-      parsed.host = argv[++i];
-    } else if (arg === '--db' && argv[i + 1]) {
-      parsed.dbPath = argv[++i];
-    } else if (arg === '--url' && argv[i + 1]) {
-      parsed.url = argv[++i];
-    } else if (arg === '--api-key' && argv[i + 1]) {
-      parsed.apiKey = argv[++i];
-    } else if (arg === '--subnet' && argv[i + 1]) {
-      parsed.subnet = argv[++i];
+    } else if (arg === '--pair' && hasNext) {
+      parsed.pairCode = tokens[++i];
+    } else if (arg === '--password' && hasNext) {
+      parsed.password = tokens[++i];
+    } else if ((arg === '-p' || arg === '--port') && hasNext) {
+      const port = Number(tokens[++i]);
+      if (!Number.isInteger(port) || port < 0 || port > 65535) {
+        throw new Error(`Invalid port: ${tokens[i]}`);
+      }
+      parsed.port = port;
+    } else if ((arg === '-H' || arg === '--host') && hasNext) {
+      parsed.host = tokens[++i];
+    } else if (arg === '--db' && hasNext) {
+      parsed.dbPath = tokens[++i];
+    } else if (arg === '--url' && hasNext) {
+      parsed.url = tokens[++i];
+    } else if (arg === '--api-key' && hasNext) {
+      parsed.apiKey = tokens[++i];
+    } else if (arg === '--subnet' && hasNext) {
+      parsed.subnet = tokens[++i];
     } else {
       console.error(`Unknown argument: ${arg}`);
       process.exit(1);
@@ -165,6 +187,27 @@ async function applyPairingFromCli(db: LocalDatabase, code: string): Promise<voi
 
   db.updateSettings(settingsPatch);
   console.log(`  ✓ Connected to ${health.organization?.name || health.service || 'Hajiri'} (${health.latencyMs}ms)`);
+
+  const engine = new SyncEngine(db);
+  try {
+    try {
+      const imported = await engine.pullDevicesFromHajiri();
+      if (imported.length > 0) {
+        console.log(`  ✓ Imported ${imported.length} configured terminal(s) from Hajiri`);
+      }
+    } catch (err) {
+      console.warn(`  ! Could not import terminals from Hajiri: ${err instanceof Error ? err.message : String(err)}`);
+    }
+
+    try {
+      const dir = await engine.pullDirectoryFromHajiri();
+      console.log(`  ✓ Pulled ${dir.users} employee(s) and ${dir.fingerprints} fingerprint template(s)`);
+    } catch (err) {
+      console.warn(`  ! Could not import employees from Hajiri: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  } finally {
+    await engine.shutdown();
+  }
 
   console.log('  Scanning office LAN for ZKTeco terminals on port 4370...');
   const scan = await discoverLanZKTecoDevices();
@@ -272,6 +315,42 @@ async function runOneShotSync(args: ParsedArgs): Promise<void> {
   }
 }
 
+async function runResetPassword(args: ParsedArgs): Promise<void> {
+  let nextPassword = args.password;
+  if (!nextPassword) {
+    if (!process.stdin.isTTY) {
+      throw new Error('Pass --password "<at least 12 characters>" when running reset-password non-interactively.');
+    }
+    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+    try {
+      const first = await rl.question('New Hajiri Desk password (at least 12 characters): ');
+      const second = await rl.question('Confirm new password: ');
+      if (first !== second) {
+        throw new Error('Passwords did not match.');
+      }
+      nextPassword = first;
+    } finally {
+      rl.close();
+    }
+  }
+
+  const dbPath = args.dbPath ?? getDefaultDbPath();
+  const db = await LocalDatabase.open(dbPath);
+  try {
+    const hadPassword = db.hasLocalPassword();
+    db.setLocalPassword(nextPassword);
+    console.log(`✓ ${hadPassword ? 'Reset' : 'Configured'} Hajiri Desk password (${dbPath}).`);
+    console.log('  All local queued attendance punches, terminals, and settings were preserved.');
+    if (!db.hasRecoveryKey()) {
+      const recoveryKey = db.generateRecoveryKey();
+      console.log(`  Emergency recovery key (save this in a safe place): ${recoveryKey}`);
+    }
+    console.log('  If Hajiri Desk is currently running, restart it so active browser sessions refresh.');
+  } finally {
+    db.close();
+  }
+}
+
 function runAutostart(args: ParsedArgs): void {
   const action = args.autostartAction ?? 'status';
   if (action === 'on') {
@@ -313,6 +392,11 @@ async function main(): Promise<void> {
 
   if (args.command === 'sync') {
     await runOneShotSync(args);
+    return;
+  }
+
+  if (args.command === 'reset-password') {
+    await runResetPassword(args);
     return;
   }
 

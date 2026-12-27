@@ -41,6 +41,7 @@ export function AttendancePage({
   const [total, setTotal] = useState(0);
   const [totalPages, setTotalPages] = useState(1);
   const [loading, setLoading] = useState(false);
+  const [exporting, setExporting] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -69,21 +70,22 @@ export function AttendancePage({
     void load();
   }, [load, refreshSignal]);
 
-  const handleExportCsv = () => {
-    const url = deskApi.getCsvExportUrl({
-      search: search || undefined,
-      device_id: deviceId ? Number(deviceId) : undefined,
-      punch: punch !== '' ? Number(punch) : '',
-      synced,
-      from: fromDate ? `${fromDate} 00:00:00` : undefined,
-      to: toDate ? `${toDate} 23:59:59` : undefined,
-    });
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `hajiri-attendance-${Date.now()}.csv`;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
+  const handleExportCsv = async () => {
+    setExporting(true);
+    try {
+      await deskApi.downloadAttendanceCsv({
+        search: search || undefined,
+        device_id: deviceId ? Number(deviceId) : undefined,
+        punch: punch !== '' ? Number(punch) : '',
+        synced,
+        from: fromDate ? `${fromDate} 00:00:00` : undefined,
+        to: toDate ? `${toDate} 23:59:59` : undefined,
+      });
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Failed to export CSV');
+    } finally {
+      setExporting(false);
+    }
   };
 
   return (
@@ -151,9 +153,14 @@ export function AttendancePage({
           </select>
 
           <div className="flex items-center justify-end gap-2">
-            <button type="button" onClick={handleExportCsv} className="btn-secondary !text-xs">
+            <button
+              type="button"
+              onClick={() => void handleExportCsv()}
+              disabled={exporting}
+              className="btn-secondary !text-xs"
+            >
               <Download className="h-3.5 w-3.5" />
-              Export CSV
+              {exporting ? 'Exporting...' : 'Export CSV'}
             </button>
           </div>
         </div>

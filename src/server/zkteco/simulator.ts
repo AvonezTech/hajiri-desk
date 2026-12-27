@@ -208,6 +208,11 @@ export class SimulatedZKTecoClient implements IZkClient {
   async deleteUser(uid: number): Promise<void> {
     this.assertConnected();
     this.state.users.delete(uid);
+    for (const key of Array.from(this.state.templates.keys())) {
+      if (key.startsWith(`${uid}:`)) {
+        this.state.templates.delete(key);
+      }
+    }
   }
 
   async getTemplates(): Promise<ZkFingerprint[]> {
@@ -242,9 +247,9 @@ export class SimulatedZKTecoClient implements IZkClient {
     _onDisconnect?: (err?: Error) => void
   ): Promise<() => Promise<void>> {
     this.assertConnected();
-    const userList = Array.from(this.state.users.values());
     let tick = 0;
     const interval = setInterval(() => {
+      const userList = Array.from(this.state.users.values());
       const user = userList[tick % Math.max(1, userList.length)];
       tick++;
       if (!user) return;

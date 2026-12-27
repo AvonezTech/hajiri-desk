@@ -58,7 +58,12 @@ export function parsePairingCode(rawInput: string): ParsedPairingCode {
     } catch {
       throw new Error('Invalid Hajiri server URL.');
     }
-    const isLocalTest = /\.(test|local|localhost)$/i.test(parsed.hostname) || parsed.hostname === '127.0.0.1';
+    const isLocalTest =
+      /\.(test|local|localhost)$/i.test(parsed.hostname) ||
+      parsed.hostname === 'localhost' ||
+      parsed.hostname === '127.0.0.1' ||
+      parsed.hostname === '::1' ||
+      parsed.hostname === '[::1]';
     return {
       hajiriBaseUrl: trimmed.replace(/\/+$/, ''),
       hajiriApiKey: '',
@@ -75,11 +80,24 @@ export function parsePairingCode(rawInput: string): ParsedPairingCode {
     const rawUrl = String(obj.url || obj.hajiriBaseUrl || '');
     if (rawUrl && /^https?:\/\//i.test(rawUrl)) {
       const intervalRaw = Number(obj.interval ?? obj.autoSyncIntervalMinutes ?? 5);
+      const isLocalTest =
+        /\.(test|local|localhost)(:\d+)?(\/|$)/i.test(rawUrl) ||
+        /127\.0\.0\.1|localhost|\[?::1\]?/i.test(rawUrl);
+      const allowInsecureTls =
+        typeof obj.allowInsecureTls === 'boolean'
+          ? obj.allowInsecureTls
+          : typeof obj.insecure === 'boolean'
+            ? obj.insecure
+            : isLocalTest;
       return {
         hajiriBaseUrl: rawUrl.replace(/\/+$/, ''),
         hajiriApiKey: String(obj.key || obj.token || obj.hajiriApiKey || '').trim(),
         autoSyncEnabled: obj.autoSync !== false && obj.autoSyncEnabled !== false,
-        autoSyncIntervalMinutes: Number.isFinite(intervalRaw) && intervalRaw >= 1 ? Math.round(intervalRaw) : 5,
+        autoSyncIntervalMinutes:
+          Number.isFinite(intervalRaw) && intervalRaw >= 1
+            ? Math.min(1440, Math.round(intervalRaw))
+            : 5,
+        allowInsecureTls,
       };
     }
   } catch {

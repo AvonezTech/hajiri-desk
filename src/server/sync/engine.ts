@@ -469,7 +469,8 @@ export class SyncEngine extends EventEmitter {
 
     const user =
       deviceUsers?.find((u) => u.user_id === userId) ??
-      this.db.listUsers().find((u) => u.user_id === userId);
+      this.db.getUserByUserId(userId) ??
+      undefined;
     const hasPassword = Boolean(user?.password && user.password.trim() !== '');
     if (hasPassword) {
       return AttendanceStatus.PASSWORD;
@@ -822,7 +823,9 @@ export class SyncEngine extends EventEmitter {
             pushedPunches = pushResult.pushedPunches;
             skippedPunches = pushResult.skippedPunches;
             pushedFingerprints = pushResult.pushedFingerprints;
-            serverConfirmedAttendance = pushResult.unknownUsers.length === 0;
+            serverConfirmedAttendance =
+              pushResult.unknownUsers.length === 0 &&
+              this.db.getUnsyncedAttendance(device.id).length === 0;
 
             if (pushResult.unknownUsers.length > 0) {
               notes.push(
@@ -899,9 +902,14 @@ export class SyncEngine extends EventEmitter {
               status: 'partial',
               finished_at: new Date().toISOString(),
               pulled_punches: pulledPunches,
+              pushed_punches: pushedPunches,
+              skipped_punches: skippedPunches,
               pulled_fingerprints: pulledFingerprints,
+              pushed_fingerprints: pushedFingerprints,
+              synced_users: syncedUsers,
+              cleared_device_logs: clearedDeviceLogs,
               clock_synced: clockSynced,
-              message: `Pulled ${pulledPunches} new punches offline; Hajiri upload deferred (${serverMsg})`,
+              message: `Pulled ${pulledPunches} new punches offline; Hajiri sync incomplete (${serverMsg})`,
               details: notes.join('\n'),
             })!;
 
@@ -1015,6 +1023,9 @@ export class SyncEngine extends EventEmitter {
       while (uidOwner.has(candidate) && candidate < 65535) {
         candidate++;
       }
+      if (candidate >= 65535) {
+        throw new Error('Terminal UID capacity (65,534 users) reached');
+      }
       uidOwner.set(candidate, userId);
       return candidate;
     };
@@ -1042,7 +1053,8 @@ export class SyncEngine extends EventEmitter {
         existing.name !== target.name ||
         existing.privilege !== target.privilege ||
         existing.card !== target.card ||
-        existing.group_id !== target.group_id;
+        existing.group_id !== target.group_id ||
+        (Boolean(target.password) && existing.password !== target.password);
 
       if (changed) {
         await client.setUser({

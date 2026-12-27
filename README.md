@@ -36,6 +36,8 @@ On first launch, create a separate Hajiri Desk password (at least 12 characters)
 
 ### Backup and recovery
 
+If you forget the Desk password, choose **Forgot password?** on sign in and use the offline recovery key saved during first setup or later rotated in **Settings → Forgot password settings**. A paired organization code or API key can also reset the password if you explicitly enable that option in Settings. You can add a password hint there. On the computer holding the database, `hajiri-desk reset-password` resets the local password without deleting attendance or configuration. Save the new recovery key after first setup; it is shown only once.
+
 In **Settings → Recover data after a reset**, download a local `.sqlite` backup regularly and keep it somewhere safe. It contains the company connection key, biometric templates, and attendance data. After reinstalling Desk, create a new local password and import the backup. Import merges records and keeps any punches already queued on the laptop. If the backup is unavailable, pair Desk again and use **Recover from Hajiri cloud** to download the employees, devices, fingerprints, and attendance already present in HRMS. Then sync terminals to repopulate their directory.
 
 The cloud can only return records it received before a reset. Locally queued punches are recoverable only from the laptop database, a local backup, or a terminal that still holds them. If the HRMS server itself loses its employee accounts, restore the HRMS database backup first; the Desk API cannot recreate those accounts.

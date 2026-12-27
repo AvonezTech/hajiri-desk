@@ -252,13 +252,18 @@ export class ZKTecoClient extends EventEmitter implements IZkClient {
       }, this.timeoutMs);
 
       const onData = (chunk: Buffer) => {
-        this.tcpBuffer = Buffer.concat([this.tcpBuffer, chunk]);
-        const frame = this.tryExtractTcpFrame();
-        if (frame) {
+        try {
+          this.tcpBuffer = Buffer.concat([this.tcpBuffer, chunk]);
+          const frame = this.tryExtractTcpFrame();
+          if (frame) {
+            cleanup();
+            const header = parseZkHeader(frame);
+            this.replyId = header.replyId;
+            resolve({ header, data: frame.subarray(8) });
+          }
+        } catch (err) {
           cleanup();
-          const header = parseZkHeader(frame);
-          this.replyId = header.replyId;
-          resolve({ header, data: frame.subarray(8) });
+          reject(err instanceof Error ? err : new Error(String(err)));
         }
       };
 
@@ -290,15 +295,16 @@ export class ZKTecoClient extends EventEmitter implements IZkClient {
     if (this.tcpBuffer.length < 8) return null;
     if (!hasTcpHeader(this.tcpBuffer)) {
       // Fallback: raw ZK frame without TCP wrapper
-      if (this.tcpBuffer.length >= 8) {
-        const frame = this.tcpBuffer;
-        this.tcpBuffer = Buffer.alloc(0);
-        return frame;
-      }
-      return null;
+      const frame = this.tcpBuffer;
+      this.tcpBuffer = Buffer.alloc(0);
+      return frame;
     }
 
     const expectedLen = this.tcpBuffer.readUInt32LE(4);
+    if (expectedLen < 8 || expectedLen > 16 * 1024 * 1024) {
+      this.tcpBuffer = Buffer.alloc(0);
+      throw new Error(`Invalid ZKTeco TCP frame length: ${expectedLen}`);
+    }
     if (this.tcpBuffer.length < 8 + expectedLen) {
       return null;
     }
@@ -310,11 +316,15 @@ export class ZKTecoClient extends EventEmitter implements IZkClient {
 
   private waitNextTcpFrame(timeoutMs = this.timeoutMs): Promise<CommandResponse> {
     return new Promise((resolve, reject) => {
-      const immediate = this.tryExtractTcpFrame();
-      if (immediate) {
-        const header = parseZkHeader(immediate);
-        this.replyId = header.replyId;
-        return resolve({ header, data: immediate.subarray(8) });
+      try {
+        const immediate = this.tryExtractTcpFrame();
+        if (immediate) {
+          const header = parseZkHeader(immediate);
+          this.replyId = header.replyId;
+          return resolve({ header, data: immediate.subarray(8) });
+        }
+      } catch (err) {
+        return reject(err instanceof Error ? err : new Error(String(err)));
       }
 
       const socket = this.tcpSocket;
@@ -328,13 +338,18 @@ export class ZKTecoClient extends EventEmitter implements IZkClient {
       }, timeoutMs);
 
       const onData = (chunk: Buffer) => {
-        this.tcpBuffer = Buffer.concat([this.tcpBuffer, chunk]);
-        const frame = this.tryExtractTcpFrame();
-        if (frame) {
+        try {
+          this.tcpBuffer = Buffer.concat([this.tcpBuffer, chunk]);
+          const frame = this.tryExtractTcpFrame();
+          if (frame) {
+            cleanup();
+            const header = parseZkHeader(frame);
+            this.replyId = header.replyId;
+            resolve({ header, data: frame.subarray(8) });
+          }
+        } catch (err) {
           cleanup();
-          const header = parseZkHeader(frame);
-          this.replyId = header.replyId;
-          resolve({ header, data: frame.subarray(8) });
+          reject(err instanceof Error ? err : new Error(String(err)));
         }
       };
 
@@ -374,10 +389,16 @@ export class ZKTecoClient extends EventEmitter implements IZkClient {
       }, this.timeoutMs);
 
       const onMessage = (msg: Buffer) => {
-        cleanup();
-        const header = parseZkHeader(msg);
-        this.replyId = header.replyId;
-        resolve({ header, data: msg.subarray(8) });
+        if (msg.length < 8) return;
+        try {
+          const header = parseZkHeader(msg);
+          cleanup();
+          this.replyId = header.replyId;
+          resolve({ header, data: msg.subarray(8) });
+        } catch (err) {
+          cleanup();
+          reject(err instanceof Error ? err : new Error(String(err)));
+        }
       };
 
       const onError = (err: Error) => {
@@ -391,7 +412,7 @@ export class ZKTecoClient extends EventEmitter implements IZkClient {
         socket.off('error', onError);
       };
 
-      socket.once('message', onMessage);
+      socket.on('message', onMessage);
       socket.once('error', onError);
       socket.send(packet, this.port, this.ip, (err) => {
         if (err) {
@@ -415,10 +436,16 @@ export class ZKTecoClient extends EventEmitter implements IZkClient {
       }, timeoutMs);
 
       const onMessage = (msg: Buffer) => {
-        cleanup();
-        const header = parseZkHeader(msg);
-        this.replyId = header.replyId;
-        resolve({ header, data: msg.subarray(8) });
+        if (msg.length < 8) return;
+        try {
+          const header = parseZkHeader(msg);
+          cleanup();
+          this.replyId = header.replyId;
+          resolve({ header, data: msg.subarray(8) });
+        } catch (err) {
+          cleanup();
+          reject(err instanceof Error ? err : new Error(String(err)));
+        }
       };
 
       const onError = (err: Error) => {
@@ -432,7 +459,7 @@ export class ZKTecoClient extends EventEmitter implements IZkClient {
         socket.off('error', onError);
       };
 
-      socket.once('message', onMessage);
+      socket.on('message', onMessage);
       socket.once('error', onError);
     });
   }
@@ -811,11 +838,15 @@ export class ZKTecoClient extends EventEmitter implements IZkClient {
     };
 
     const onTcpData = (chunk: Buffer) => {
-      this.tcpBuffer = Buffer.concat([this.tcpBuffer, chunk]);
-      let frame = this.tryExtractTcpFrame();
-      while (frame) {
-        handleFrame(frame);
-        frame = this.tryExtractTcpFrame();
+      try {
+        this.tcpBuffer = Buffer.concat([this.tcpBuffer, chunk]);
+        let frame = this.tryExtractTcpFrame();
+        while (frame) {
+          handleFrame(frame);
+          frame = this.tryExtractTcpFrame();
+        }
+      } catch (err) {
+        notifyDisconnect(err instanceof Error ? err : new Error(String(err)));
       }
     };
 

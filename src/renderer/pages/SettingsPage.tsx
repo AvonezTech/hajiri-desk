@@ -21,6 +21,8 @@ export function SettingsPage({
   const [restoring, setRestoring] = useState(false);
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
+  const [recoveryKey, setRecoveryKey] = useState('');
+  const [recoveryInfo, setRecoveryInfo] = useState<{ hasRecoveryKey: boolean; recoveryCreatedAt: string | null } | null>(null);
   const [setupSummary, setSetupSummary] = useState<{
     devices: number;
     synced: number;
@@ -35,6 +37,7 @@ export function SettingsPage({
 
   useEffect(() => {
     let active = true;
+    deskApi.getRecoverySettings().then((res) => { if (active) setRecoveryInfo(res.data); }).catch(() => {});
     deskApi
       .getSettings()
       .then((res) => {
@@ -220,6 +223,22 @@ export function SettingsPage({
         <input className="field-input w-full" type="password" autoComplete="current-password" placeholder="Current password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} />
         <input className="field-input w-full" type="password" autoComplete="new-password" placeholder="New password (at least 12 characters)" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} />
         <button type="button" className="btn-secondary" onClick={() => void deskApi.changePassword(currentPassword, newPassword).then(() => { setCurrentPassword(''); setNewPassword(''); onNotify('success', 'Desk password changed.'); }).catch((error) => onNotify('error', error instanceof Error ? error.message : String(error)))}>Change password</button>
+      </section>
+
+      <section className="panel space-y-3 p-5">
+        <h2 className="text-sm font-semibold text-[#14212E]">Forgot password settings</h2>
+        <p className="text-xs text-[#556677]">Save an offline recovery key in a safe place. Generating a new key invalidates the old one.</p>
+        <p className="text-xs">Recovery key: {recoveryInfo?.hasRecoveryKey ? `Active since ${recoveryInfo.recoveryCreatedAt || 'unknown'}` : 'None'}</p>
+        <div className="flex flex-wrap gap-2">
+          <button type="button" className="btn-secondary" onClick={() => void deskApi.generateRecoveryKey(currentPassword).then((res) => { setRecoveryKey(res.data.recoveryKey); setRecoveryInfo(res.data); setCurrentPassword(''); onNotify('success', 'Recovery key generated. Save it now.'); }).catch((error) => onNotify('error', error instanceof Error ? error.message : String(error)))}>Generate or rotate key</button>
+          {recoveryInfo?.hasRecoveryKey && <button type="button" className="btn-secondary" onClick={() => void deskApi.revokeRecoveryKey(currentPassword).then((res) => { setRecoveryKey(''); setRecoveryInfo(res.data); setCurrentPassword(''); onNotify('success', 'Recovery key disabled.'); }).catch((error) => onNotify('error', error instanceof Error ? error.message : String(error)))}>Disable key</button>}
+        </div>
+        <p className="text-xs text-[#556677]">Enter your current password in the Desk password field above before changing the key.</p>
+        {recoveryKey && <div className="space-y-2 rounded bg-slate-100 p-3"><p className="text-xs">Shown once. Save this key now:</p><code className="block select-all text-base">{recoveryKey}</code><button type="button" className="btn-secondary" onClick={() => { const blob = new Blob([recoveryKey + '\n'], { type: 'text/plain' }); const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'hajiri-desk-recovery-key.txt'; a.click(); URL.revokeObjectURL(a.href); }}>Download key</button></div>}
+        <label className="block text-xs font-medium text-[#556677]">Password hint</label>
+        <input className="field-input w-full" maxLength={120} value={form.passwordHint} onChange={(e) => update('passwordHint', e.target.value)} placeholder="Optional hint (visible on sign in)" />
+        <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={form.allowPairingCodeRecovery} onChange={(e) => update('allowPairingCodeRecovery', e.target.checked)} />Allow password reset with this organization’s pairing code or API key</label>
+        <p className="text-xs text-[#556677]">Save settings below to apply the hint and pairing option.</p>
       </section>
 
       {/* Hajiri Server Connection */}

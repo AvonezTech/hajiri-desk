@@ -1,12 +1,14 @@
 import type {
   AppSettings,
   AttendanceLogRecord,
+  AuthStatusInfo,
   DeviceInfo,
   DeviceInput,
   DeviceRecord,
   DiscoveredDevice,
   HajiriHealthResponse,
   OverviewStats,
+  RecoverySettingsInfo,
   SyncEvent,
   SyncRunLog,
   ZkFingerprint,
@@ -25,7 +27,26 @@ declare global {
       }>;
       openDataDir: () => Promise<void>;
       openExternal: (url: string) => Promise<void>;
+      onTraySync?: (callback: () => void) => () => void;
     };
+  }
+}
+
+const unauthorizedListeners = new Set<() => void>();
+const CREDENTIAL_CHECK_PATHS = new Set([
+  '/api/auth/login',
+  '/api/auth/setup',
+  '/api/auth/recover',
+  '/api/auth/change-password',
+  '/api/auth/recovery-key',
+]);
+
+function notifyIfSessionExpired(path: string, status: number): void {
+  if (status !== 401) return;
+  const cleanPath = path.split('?')[0];
+  if (CREDENTIAL_CHECK_PATHS.has(cleanPath)) return;
+  for (const listener of unauthorizedListeners) {
+    listener();
   }
 }
 
@@ -47,6 +68,7 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   });
   const body = await res.json().catch(() => ({}));
   if (!res.ok || body.success === false) {
+    notifyIfSessionExpired(path, res.status);
     throw new Error(body.message || `Request failed (${res.status})`);
   }
   return body as T;
@@ -57,29 +79,68 @@ export interface UserWithBiometrics extends ZkUser {
 }
 
 export const deskApi = {
+  subscribeUnauthorized: (listener: () => void): (() => void) => {
+    unauthorizedListeners.add(listener);
+    return () => {
+      unauthorizedListeners.delete(listener);
+    };
+  },
   downloadBackup: async () => {
     const response = await fetch(`${getApiBase()}/api/backup`, { credentials: 'include' });
-    if (!response.ok) throw new Error('Could not download local backup.');
+    if (!response.ok) {
+      notifyIfSessionExpired('/api/backup', response.status);
+      const errBody = await response.json().catch(() => ({}));
+      throw new Error(errBody.message || 'Could not download local backup.');
+    }
     const blob = await response.blob();
     const link = document.createElement('a');
     link.href = URL.createObjectURL(blob);
     link.download = `hajiri-desk-${new Date().toISOString().slice(0, 10)}.sqlite`;
+    document.body.appendChild(link);
     link.click();
+    link.remove();
     window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
   },
   importBackup: async (file: File) => {
     const response = await fetch(`${getApiBase()}/api/backup/import`, {
       method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/vnd.sqlite3' }, body: file,
     });
-    const body = await response.json();
-    if (!response.ok) throw new Error(body.message || 'Could not import local backup.');
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      notifyIfSessionExpired('/api/backup/import', response.status);
+      throw new Error(body.message || 'Could not import local backup.');
+    }
     return body as { success: true; data: { users: number; fingerprints: number; devices: number; attendance: number } };
   },
-  authStatus: () => requestJson<{ success: true; data: { setupRequired: boolean; authenticated: boolean } }>('/api/auth/status'),
-  authSetup: (password: string) => requestJson<{ success: true }>('/api/auth/setup', { method: 'POST', body: JSON.stringify({ password }) }),
+  authStatus: () => requestJson<{ success: true; data: AuthStatusInfo }>('/api/auth/status'),
+  authSetup: (password: string) =>
+    requestJson<{ success: true; data?: { recoveryKey?: string } }>('/api/auth/setup', {
+      method: 'POST',
+      body: JSON.stringify({ password }),
+    }),
   authLogin: (password: string) => requestJson<{ success: true }>('/api/auth/login', { method: 'POST', body: JSON.stringify({ password }) }),
   authLogout: () => requestJson<{ success: true }>('/api/auth/logout', { method: 'POST' }),
+  authRecover: (method: 'recovery-key' | 'pairing-code', secret: string, newPassword: string) =>
+    requestJson<{ success: true }>('/api/auth/recover', {
+      method: 'POST',
+      body: JSON.stringify({ method, secret, newPassword }),
+    }),
   changePassword: (currentPassword: string, newPassword: string) => requestJson<{ success: true }>('/api/auth/change-password', { method: 'POST', body: JSON.stringify({ currentPassword, newPassword }) }),
+  getRecoverySettings: () =>
+    requestJson<{ success: true; data: RecoverySettingsInfo }>('/api/auth/recovery'),
+  generateRecoveryKey: (currentPassword: string) =>
+    requestJson<{ success: true; data: RecoverySettingsInfo & { recoveryKey: string } }>(
+      '/api/auth/recovery-key',
+      {
+        method: 'POST',
+        body: JSON.stringify({ currentPassword }),
+      }
+    ),
+  revokeRecoveryKey: (currentPassword: string) =>
+    requestJson<{ success: true; data: RecoverySettingsInfo }>('/api/auth/recovery-key', {
+      method: 'DELETE',
+      body: JSON.stringify({ currentPassword }),
+    }),
   getStatus: () =>
     requestJson<{
       success: true;
@@ -260,8 +321,35 @@ export const deskApi = {
     }>(`/api/attendance?${qs.toString()}`);
   },
 
+  downloadAttendanceCsv: async (params: {
+    search?: string;
+    user_id?: string;
+    device_id?: number;
+    punch?: number | '';
+    synced?: 'all' | 'synced' | 'unsynced';
+    from?: string;
+    to?: string;
+  }) => {
+    const url = deskApi.getCsvExportUrl(params);
+    const response = await fetch(url, { credentials: 'include' });
+    if (!response.ok) {
+      notifyIfSessionExpired('/api/attendance/export.csv', response.status);
+      const errBody = await response.json().catch(() => ({}));
+      throw new Error(errBody.message || 'Could not export attendance CSV.');
+    }
+    const blob = await response.blob();
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = `hajiri-attendance-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  },
+
   getCsvExportUrl: (params: {
     search?: string;
+    user_id?: string;
     device_id?: number;
     punch?: number | '';
     synced?: 'all' | 'synced' | 'unsynced';
@@ -270,6 +358,7 @@ export const deskApi = {
   }) => {
     const qs = new URLSearchParams();
     if (params.search) qs.set('search', params.search);
+    if (params.user_id) qs.set('user_id', params.user_id);
     if (params.device_id) qs.set('device_id', String(params.device_id));
     if (params.punch !== undefined && params.punch !== '') qs.set('punch', String(params.punch));
     if (params.synced && params.synced !== 'all') qs.set('synced', params.synced);

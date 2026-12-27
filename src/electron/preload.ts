@@ -8,4 +8,11 @@ contextBridge.exposeInMainWorld('hajiriDesk', {
   getRuntime: () => ipcRenderer.invoke('hajiri:get-runtime'),
   openDataDir: () => ipcRenderer.invoke('hajiri:open-data-dir'),
   openExternal: (url: string) => ipcRenderer.invoke('hajiri:open-external', url),
+  onTraySync: (callback: () => void) => {
+    const listener = () => callback();
+    ipcRenderer.on('hajiri:tray-sync', listener);
+    return () => {
+      ipcRenderer.removeListener('hajiri:tray-sync', listener);
+    };
+  },
 });

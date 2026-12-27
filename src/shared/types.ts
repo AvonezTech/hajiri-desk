@@ -195,6 +195,8 @@ export interface AppSettings {
   syncFingerprintsToDevice: boolean;
   pushFingerprintsToServer: boolean;
   pullDevicesFromServer: boolean;
+  allowPairingCodeRecovery: boolean;
+  passwordHint: string;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -211,7 +213,27 @@ export const DEFAULT_SETTINGS: AppSettings = {
   syncFingerprintsToDevice: true,
   pushFingerprintsToServer: true,
   pullDevicesFromServer: true,
+  allowPairingCodeRecovery: false,
+  passwordHint: '',
 };
+
+export interface AuthStatusInfo {
+  setupRequired: boolean;
+  authenticated: boolean;
+  passwordHint: string;
+  recoveryMethods: {
+    recoveryKey: boolean;
+    pairingCode: boolean;
+  };
+}
+
+export interface RecoverySettingsInfo {
+  hasRecoveryKey: boolean;
+  recoveryCreatedAt: string | null;
+  allowPairingCodeRecovery: boolean;
+  hasPairedOrganizationKey: boolean;
+  passwordHint: string;
+}
 
 export interface SyncEvent {
   type:

@@ -277,13 +277,14 @@ export function encodeUser72(user: ZkUser): Buffer {
   const buf = Buffer.alloc(72, 0);
   buf.writeUInt16LE(user.uid & 0xffff, 0);
   buf.writeUInt8(user.privilege & 0xff, 2);
-  buf.write((user.password || '').slice(0, 7), 3, 8, 'utf8');
-  buf.write((user.name || '').slice(0, 23), 11, 24, 'utf8');
+  // Leave at least 1 trailing null byte in every fixed-width C string slot (safe for multi-byte UTF-8)
+  buf.write(user.password || '', 3, 7, 'utf8');
+  buf.write(user.name || '', 11, 23, 'utf8');
   buf.writeUInt32LE((user.card || 0) >>> 0, 35);
   buf.writeUInt8(0, 39);
-  buf.write((user.group_id || '').slice(0, 6), 40, 7, 'utf8');
+  buf.write(user.group_id || '', 40, 6, 'utf8');
   buf.writeUInt8(0, 47);
-  buf.write((user.user_id || String(user.uid)).slice(0, 23), 48, 24, 'utf8');
+  buf.write(user.user_id || String(user.uid), 48, 23, 'utf8');
   return buf;
 }
 

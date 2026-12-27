@@ -6,8 +6,22 @@ let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let deskServer: StartedServer | null = null;
 let isQuitting = false;
+let serverClosed = false;
 
 const isDev = Boolean(process.env.ELECTRON_START_URL);
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
+}
 
 async function createWindow(apiBaseUrl: string) {
   mainWindow = new BrowserWindow({
@@ -65,8 +79,8 @@ function setupTray(apiBaseUrl: string) {
       click: () => {
         if (deskServer) {
           void deskServer.syncEngine.syncAll('manual').catch(() => {});
-        } else {
-          void fetch(`${apiBaseUrl}/api/sync/all`, { method: 'POST' }).catch(() => {});
+        } else if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('hajiri:tray-sync');
         }
       },
     },
@@ -109,40 +123,50 @@ function registerIpc(apiBaseUrl: string, dataDir: string) {
   });
 }
 
-app.whenReady().then(async () => {
-  const dataDir = path.join(app.getPath('userData'), 'data');
-  const dbPath = path.join(dataDir, 'hajiri-desk.sqlite');
+if (gotSingleInstanceLock) {
+  app.whenReady().then(async () => {
+    const dataDir = path.join(app.getPath('userData'), 'data');
+    const dbPath = path.join(dataDir, 'hajiri-desk.sqlite');
 
-  let apiBaseUrl = 'http://127.0.0.1:4377';
+    let apiBaseUrl = 'http://127.0.0.1:4377';
 
-  // In dev mode (`npm run dev`), `dev:server` already listens on 4377; in production Electron boots Express in-process
-  if (!isDev) {
-    deskServer = await startHajiriDeskServer({
-      host: '127.0.0.1',
-      port: Number(process.env.HAJIRI_DESK_PORT || 4377),
-      dbPath,
-    });
-    apiBaseUrl = deskServer.url;
-  }
-
-  registerIpc(apiBaseUrl, dataDir);
-  setupTray(apiBaseUrl);
-  await createWindow(apiBaseUrl);
-
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      void createWindow(apiBaseUrl);
-    } else {
-      mainWindow?.show();
+    // In dev mode (`npm run dev`), `dev:server` already listens on 4377; in production Electron boots Express in-process
+    if (!isDev) {
+      deskServer = await startHajiriDeskServer({
+        host: '127.0.0.1',
+        port: Number(process.env.HAJIRI_DESK_PORT || 4377),
+        dbPath,
+      });
+      apiBaseUrl = deskServer.url;
     }
-  });
-});
 
-app.on('before-quit', async () => {
+    registerIpc(apiBaseUrl, dataDir);
+    setupTray(apiBaseUrl);
+    await createWindow(apiBaseUrl);
+
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) {
+        void createWindow(apiBaseUrl);
+      } else {
+        mainWindow?.show();
+      }
+    });
+  });
+}
+
+app.on('before-quit', (event) => {
   isQuitting = true;
-  if (deskServer) {
-    await deskServer.close().catch(() => {});
+  if (deskServer && !serverClosed) {
+    event.preventDefault();
+    const closing = deskServer;
     deskServer = null;
+    void closing
+      .close()
+      .catch(() => {})
+      .finally(() => {
+        serverClosed = true;
+        app.quit();
+      });
   }
 });
 

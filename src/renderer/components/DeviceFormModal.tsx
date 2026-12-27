@@ -5,11 +5,13 @@ import { Modal } from './Modal';
 export function DeviceFormModal({
   open,
   initial,
+  prefill,
   onClose,
   onSubmit,
 }: {
   open: boolean;
   initial: DeviceRecord | null;
+  prefill?: Partial<DeviceInput> | null;
   onClose: () => void;
   onSubmit: (data: DeviceInput & { registerOnServer?: boolean; syncToServer?: boolean }) => Promise<void>;
 }) {
@@ -38,6 +40,16 @@ export function DeviceFormModal({
       setIsActive(initial.is_active);
       setIsSimulated(initial.is_simulated);
       setRegisterOnServer(Boolean(initial.remote_id));
+    } else if (prefill) {
+      setName(prefill.name ?? '');
+      setIp(prefill.ip ?? '192.168.1.201');
+      setPort(prefill.port ?? 4370);
+      setTimeoutVal(prefill.timeout ?? 15);
+      setPassword(prefill.password ?? 0);
+      setForceUdp(Boolean(prefill.force_udp));
+      setIsActive(prefill.is_active ?? true);
+      setIsSimulated(Boolean(prefill.is_simulated));
+      setRegisterOnServer(true);
     } else {
       setName('');
       setIp('192.168.1.201');
@@ -49,7 +61,7 @@ export function DeviceFormModal({
       setIsSimulated(false);
       setRegisterOnServer(true);
     }
-  }, [open, initial]);
+  }, [open, initial, prefill]);
 
   const handleSimulatorToggle = (checked: boolean) => {
     setIsSimulated(checked);

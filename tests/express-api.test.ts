@@ -35,6 +35,37 @@ describe('Hajiri Desk Express API', () => {
     await agent.get('/api/settings').expect(200);
   });
 
+  it('resets a forgotten password with a rotated recovery key', async () => {
+    const initial = await agent.get('/api/auth/recovery').expect(200);
+    expect(initial.body.data.hasRecoveryKey).toBe(true);
+
+    const rotated = await agent.post('/api/auth/recovery-key')
+      .send({ currentPassword: 'test-office-password' }).expect(200);
+    const key = rotated.body.data.recoveryKey as string;
+    expect(key).toMatch(/^HDK-/);
+
+    await request(app).post('/api/auth/recover')
+      .send({ method: 'recovery-key', secret: 'HDK-AAAA-BBBB-CCCC-DDDD', newPassword: 'new-office-password' })
+      .expect(401);
+    await request(app).post('/api/auth/recover')
+      .send({ method: 'recovery-key', secret: key, newPassword: 'new-office-password' })
+      .expect(200);
+    await agent.get('/api/settings').expect(401);
+    await request(app).post('/api/auth/login').send({ password: 'test-office-password' }).expect(401);
+    await request(app).post('/api/auth/login').send({ password: 'new-office-password' }).expect(200);
+  });
+
+  it('keeps pairing recovery disabled until explicitly enabled', async () => {
+    await agent.put('/api/settings').send({ hajiriApiKey: 'office-secret-key' }).expect(200);
+    await request(app).post('/api/auth/recover')
+      .send({ method: 'pairing-code', secret: 'office-secret-key', newPassword: 'new-office-password' })
+      .expect(401);
+    await agent.put('/api/settings').send({ allowPairingCodeRecovery: true }).expect(200);
+    await request(app).post('/api/auth/recover')
+      .send({ method: 'pairing-code', secret: 'office-secret-key', newPassword: 'new-office-password' })
+      .expect(200);
+  });
+
   it('returns overview status and manages settings', async () => {
     const status = await agent.get('/api/status').expect(200);
     expect(status.body.success).toBe(true);
