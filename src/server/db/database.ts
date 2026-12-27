@@ -598,6 +598,8 @@ export class LocalDatabase {
         raw.passwordHint !== undefined
           ? String(raw.passwordHint).trim().slice(0, 120)
           : current.passwordHint,
+      setupSkipped:
+        raw.setupSkipped !== undefined ? Boolean(raw.setupSkipped) : current.setupSkipped,
     };
 
     for (const [key, value] of Object.entries(next)) {

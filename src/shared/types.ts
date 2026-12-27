@@ -197,6 +197,7 @@ export interface AppSettings {
   pullDevicesFromServer: boolean;
   allowPairingCodeRecovery: boolean;
   passwordHint: string;
+  setupSkipped: boolean;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -215,6 +216,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   pullDevicesFromServer: true,
   allowPairingCodeRecovery: false,
   passwordHint: '',
+  setupSkipped: false,
 };
 
 export interface AuthStatusInfo {

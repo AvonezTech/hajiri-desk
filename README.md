@@ -34,6 +34,8 @@ any laptop, office PC, or Raspberry Pi on the same router:
 
 On first launch, create a separate Hajiri Desk password (at least 12 characters). This password protects the local console and its API; it is not your Hajiri HRMS login. Keep it safe. Pairing still uses the organization-specific code from Hajiri HRMS.
 
+The desktop app walks you through setup: create the Desk password, save the one-time recovery key, then paste the pairing code from **Hajiri HRMS → Dev → Devices → Connect Hajiri Desk**. You can paste the full `npx ... --pair` command too. Desk checks the organization, imports employees, scans the office LAN, and shows the results before opening the dashboard. If the HRMS server is not ready, choose **Set up later**; the same pairing action remains in Settings.
+
 ### Backup and recovery
 
 If you forget the Desk password, choose **Forgot password?** on sign in and use the offline recovery key saved during first setup or later rotated in **Settings → Forgot password settings**. A paired organization code or API key can also reset the password if you explicitly enable that option in Settings. You can add a password hint there. On the computer holding the database, `hajiri-desk reset-password` resets the local password without deleting attendance or configuration. Save the new recovery key after first setup; it is shown only once.

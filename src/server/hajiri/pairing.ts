@@ -13,7 +13,10 @@ export interface ParsedPairingCode {
  * Also accepts a plain https:// URL or a base64-encoded JSON payload for operator convenience.
  */
 export function parsePairingCode(rawInput: string): ParsedPairingCode {
-  const trimmed = rawInput.trim().replace(/^["']|["']$/g, '');
+  const input = rawInput.trim();
+  // Filament may show a complete npx command. Accept either that command or its URI.
+  const embeddedCode = input.match(/hajiridesk:\/\/[^\s"'<>]+/i);
+  const trimmed = embeddedCode?.[0] ?? input.replace(/^["']|["']$/g, '');
   if (!trimmed) {
     throw new Error('Pairing code is empty. Copy the pairing code from Hajiri Filament → Dev → Devices.');
   }

@@ -28,6 +28,7 @@ import { AttendancePage } from './pages/AttendancePage';
 import { EmployeesPage } from './pages/EmployeesPage';
 import { SyncHistoryPage } from './pages/SyncHistoryPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { SetupPage } from './pages/SetupPage';
 
 type NavTab = 'overview' | 'terminals' | 'attendance' | 'employees' | 'history' | 'settings';
 
@@ -64,6 +65,7 @@ export function App() {
   const [recoverySecret, setRecoverySecret] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [setupRecoveryKey, setSetupRecoveryKey] = useState('');
+  const [needsConnectionSetup, setNeedsConnectionSetup] = useState<boolean | null>(null);
   const [password, setPassword] = useState('');
   const [authError, setAuthError] = useState('');
   const [authBusy, setAuthBusy] = useState(false);
@@ -166,6 +168,25 @@ export function App() {
     }, 20000);
     return () => window.clearInterval(interval);
   }, [auth?.authenticated, refreshCore, refreshHealth]);
+
+  useEffect(() => {
+    if (!auth?.authenticated) {
+      setNeedsConnectionSetup(null);
+      return;
+    }
+    let active = true;
+    void deskApi.getSettings()
+      .then((response) => {
+        if (active) setNeedsConnectionSetup(!response.data.hajiriApiKey && !response.data.setupSkipped);
+      })
+      .catch((error) => {
+        if (active) {
+          setNeedsConnectionSetup(false);
+          notify('error', error instanceof Error ? error.message : String(error));
+        }
+      });
+    return () => { active = false; };
+  }, [auth?.authenticated, notify]);
 
   useEffect(() => {
     if (!auth?.authenticated) return;
@@ -279,6 +300,17 @@ export function App() {
         {authMode === 'recover' && <p className="text-xs text-[#556677]">If recovery is unavailable, run <code>hajiri-desk reset-password</code> on this computer.</p>}
       </form>}
     </div>;
+  }
+
+  if (needsConnectionSetup === null) {
+    return <div className="flex h-full items-center justify-center bg-[#F3F5F7] text-sm text-[#556677]">Loading Desk setup...</div>;
+  }
+
+  if (needsConnectionSetup) {
+    return <SetupPage onComplete={async () => {
+      setNeedsConnectionSetup(false);
+      await Promise.all([refreshCore(), refreshHealth()]);
+    }} />;
   }
 
   return (

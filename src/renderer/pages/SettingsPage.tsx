@@ -153,7 +153,7 @@ export function SettingsPage({
               Quick setup with Filament pairing code
             </h2>
             <p className="mt-0.5 text-xs text-[#556677]">
-              Copy the setup code from Hajiri Filament (Dev → Devices → Connect Hajiri Desk) and paste it here to configure the server, scan your LAN, and enable auto-sync in one click.
+              Copy the pairing code or full command from Hajiri Filament (Dev → Devices → Connect Hajiri Desk) and paste it here to configure the server, scan your LAN, and enable auto-sync.
             </p>
           </div>
           <Badge tone="teal">1-step</Badge>

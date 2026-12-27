@@ -76,6 +76,10 @@ describe('Hajiri Desk Express API', () => {
       .send({ hajiriBaseUrl: 'https://hajiri.test', autoSyncIntervalMinutes: 15 })
       .expect(200);
     expect(updated.body.data.autoSyncIntervalMinutes).toBe(15);
+    expect(updated.body.data.setupSkipped).toBe(false);
+    const skipped = await agent.put('/api/settings').send({ setupSkipped: true }).expect(200);
+    expect(skipped.body.data.setupSkipped).toBe(true);
+    expect((await agent.get('/api/settings').expect(200)).body.data.setupSkipped).toBe(true);
   });
 
   it('creates a simulator terminal, inspects hardware info, pulls punches, and exports CSV', async () => {
@@ -124,6 +128,8 @@ describe('Hajiri Desk Express API', () => {
       autoSyncEnabled: true,
       autoSyncIntervalMinutes: 5,
     });
+
+    expect(parsePairingCode(`npx @avoneztech/hajiri-desk --pair "${code}"`)).toEqual(parsed);
 
     const plain = parsePairingCode('https://hajiri.test');
     expect(plain.hajiriBaseUrl).toBe('https://hajiri.test');
