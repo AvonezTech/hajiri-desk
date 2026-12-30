@@ -5,12 +5,17 @@ import { createExpressApp } from '../src/server/app';
 import { LocalDatabase } from '../src/server/db/database';
 import { buildPairingCode } from '../src/server/hajiri/pairing';
 import { SyncEngine } from '../src/server/sync/engine';
-import { injectSimulatedPunch } from '../src/server/zkteco';
+import { createZkClient, injectSimulatedPunch } from '../src/server/zkteco';
 
 function startMockHajiriServer() {
   const receivedAttendance: Array<Record<string, unknown>> = [];
   const receivedFingerprints: Array<Record<string, unknown>> = [];
   const remoteDevices: Array<Record<string, unknown>> = [];
+  const remoteUsers = [
+    { uid: 1, user_id: '1', name: 'Aarav Sharma', privilege: 14, password: '', group_id: '1', card: 4019283 },
+    { uid: 2, user_id: '2', name: 'Prakriti Adhikari', privilege: 0, password: '', group_id: '1', card: 4019284 },
+    { uid: 4, user_id: '4', name: 'New Hire Kiran', privilege: 0, password: '', group_id: '1', card: 4019299 },
+  ];
 
   const server = http.createServer((req, res) => {
     const chunks: Buffer[] = [];
@@ -44,11 +49,7 @@ function startMockHajiriServer() {
         res.end(
           JSON.stringify({
             success: true,
-            data: [
-              { uid: 1, user_id: '1', name: 'Aarav Sharma', privilege: 14, password: '', group_id: '1', card: 4019283 },
-              { uid: 2, user_id: '2', name: 'Prakriti Adhikari', privilege: 0, password: '', group_id: '1', card: 4019284 },
-              { uid: 4, user_id: '4', name: 'New Hire Kiran', privilege: 0, password: '', group_id: '1', card: 4019299 },
-            ],
+            data: remoteUsers,
           })
         );
         return;
@@ -99,6 +100,7 @@ function startMockHajiriServer() {
     receivedAttendance: Array<Record<string, unknown>>;
     receivedFingerprints: Array<Record<string, unknown>>;
     remoteDevices: Array<Record<string, unknown>>;
+    remoteUsers: typeof remoteUsers;
     close: () => Promise<void>;
   }>((resolve) => {
     server.listen(0, '127.0.0.1', () => {
@@ -109,6 +111,7 @@ function startMockHajiriServer() {
         receivedAttendance,
         receivedFingerprints,
         remoteDevices,
+        remoteUsers,
         close: () => new Promise<void>((done) => server.close(() => done())),
       });
     });
@@ -169,6 +172,23 @@ describe('Safe Incremental SyncEngine', () => {
     const run2 = await engine.syncDevice(dev.id, 'manual');
     expect(run2.pulled_punches).toBe(0);
     expect(run2.clock_synced).toBe(false);
+  });
+
+  it('pushes a Hajiri staff-to-admin role edit to the terminal on the role check', async () => {
+    const device = db.upsertDevice({ name: 'Role terminal', ip: `sim://role-${Date.now()}`, is_simulated: true });
+    const engine = new SyncEngine(db);
+    await engine.syncDevice(device.id, 'manual');
+    mockServer.remoteUsers[1].privilege = 14;
+
+    expect(await engine.syncRolesFromHajiri()).toBe(1);
+    const client = createZkClient(device);
+    await client.connect();
+    try {
+      expect((await client.getUsers()).find((user) => user.user_id === '2')?.privilege).toBe(14);
+    } finally {
+      await client.disconnect();
+    }
+    expect(await engine.syncRolesFromHajiri()).toBe(0);
   });
 
   it('refuses to clear device logs if unknown user punches were rejected by server', async () => {

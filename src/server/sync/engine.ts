@@ -28,6 +28,7 @@ export class SyncEngine extends EventEmitter {
 
   private isSyncing = false;
   private schedulerTimer: NodeJS.Timeout | null = null;
+  private roleSyncTimer: NodeJS.Timeout | null = null;
   private nextAutoSyncAt: string | null = null;
 
   // Per-device exclusivity lock: ZKTeco terminals only tolerate one active TCP session at a time
@@ -37,6 +38,7 @@ export class SyncEngine extends EventEmitter {
   private liveReconnectTimers = new Map<number, NodeJS.Timeout>();
   private liveReconnectAttempts = new Map<number, number>();
   private pushQueue: Promise<unknown> = Promise.resolve();
+  private pendingRoleChanges = new Map<string, number>();
 
   constructor(
     db: LocalDatabase,
@@ -75,8 +77,21 @@ export class SyncEngine extends EventEmitter {
       this.schedulerTimer = null;
       this.nextAutoSyncAt = null;
     }
+    if (this.roleSyncTimer) {
+      clearInterval(this.roleSyncTimer);
+      this.roleSyncTimer = null;
+    }
 
     const settings = this.db.getSettings();
+    // Directory roles are checked independently of the attendance sync schedule.
+    if (settings.syncUsersToDevice && settings.hajiriBaseUrl && settings.hajiriApiKey) {
+      this.roleSyncTimer = setInterval(() => {
+        if (this.isSyncing || this.activeDeviceLocks.size > 0) return;
+        void this.syncRolesFromHajiri().catch(() => {
+          // An offline server or terminal is retried on the next check.
+        });
+      }, 30_000);
+    }
     if (!settings.autoSyncEnabled) {
       return;
     }
@@ -104,6 +119,10 @@ export class SyncEngine extends EventEmitter {
     if (this.schedulerTimer) {
       clearInterval(this.schedulerTimer);
       this.schedulerTimer = null;
+    }
+    if (this.roleSyncTimer) {
+      clearInterval(this.roleSyncTimer);
+      this.roleSyncTimer = null;
     }
     this.liveDesired.clear();
     for (const timer of this.liveReconnectTimers.values()) {
@@ -571,6 +590,61 @@ export class SyncEngine extends EventEmitter {
     const userCount = this.db.upsertUsers(remoteUsers);
     const fpCount = this.db.upsertFingerprints(remoteFingerprints, true);
     return { users: userCount, fingerprints: fpCount };
+  }
+
+  /** Check Hajiri for role edits and apply them to every active terminal. */
+  async syncRolesFromHajiri(): Promise<number> {
+    if (this.isSyncing || this.activeDeviceLocks.size > 0) return 0;
+    this.isSyncing = true;
+    try {
+      const hajiri = this.hajiriFactory(this.db);
+      await this.requireScopedHajiri(hajiri);
+      const remoteUsers = await hajiri.getUsers();
+      const localUsers = new Map(this.db.listUsers().map((user) => [String(user.user_id), user]));
+      for (const user of remoteUsers) {
+        const key = String(user.user_id);
+        if (this.pendingRoleChanges.has(key) ||
+            (localUsers.get(key)?.privilege !== undefined && localUsers.get(key)?.privilege !== user.privilege)) {
+          this.pendingRoleChanges.set(key, user.privilege);
+        }
+      }
+      this.db.upsertUsers(remoteUsers);
+      if (this.pendingRoleChanges.size === 0) return 0;
+
+      let updated = 0;
+      let allDevicesSucceeded = true;
+      for (const device of this.db.listDevices().filter((item) => item.is_active)) {
+        try {
+          updated += await this.withDeviceLock(device.id, async () => {
+            const client = this.zkFactory(device);
+            let frozen = false;
+            try {
+              await this.connectWithRetry(client);
+              await client.disableDevice();
+              frozen = true;
+              const deviceUsers = await client.getUsers();
+              let count = 0;
+              for (const existing of deviceUsers) {
+                const role = this.pendingRoleChanges.get(String(existing.user_id));
+                if (role === undefined || existing.privilege === role) continue;
+                await client.setUser({ ...existing, privilege: role });
+                count++;
+              }
+              return count;
+            } finally {
+              if (frozen) await client.enableDevice().catch(() => {});
+              await client.disconnect().catch(() => {});
+            }
+          });
+        } catch {
+          allDevicesSucceeded = false;
+        }
+      }
+      if (allDevicesSucceeded) this.pendingRoleChanges.clear();
+      return updated;
+    } finally {
+      this.isSyncing = false;
+    }
   }
 
   async restoreFromHajiri(): Promise<{ users: number; fingerprints: number; devices: number; attendance: number; alreadyLocal: number }> {
