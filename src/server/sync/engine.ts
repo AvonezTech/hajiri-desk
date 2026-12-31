@@ -739,6 +739,8 @@ export class SyncEngine extends EventEmitter {
     let pushedFingerprints = 0;
     const settings = this.db.getSettings();
     if (settings.pushFingerprintsToServer) {
+      // A previous upload may have been skipped by Hajiri but marked synced by an older bridge.
+      this.db.requeueMissingFingerprints(await hajiri.getFingerprints());
       const unsyncedFps = this.db.getUnsyncedFingerprints();
       const fpChunkSize = 50;
       for (let i = 0; i < unsyncedFps.length; i += fpChunkSize) {
@@ -747,9 +749,21 @@ export class SyncEngine extends EventEmitter {
         if (!fpRes.success) {
           throw new Error(fpRes.message || 'Hajiri rejected fingerprint batch');
         }
-        const ids = fpChunk.map((f) => f.id!).filter(Boolean);
-        this.db.markFingerprintsSynced(ids);
-        pushedFingerprints += fpRes.saved ?? ids.length;
+        if ((fpRes.skipped ?? 0) === 0 && fpRes.saved === fpChunk.length) {
+          this.db.markFingerprintsSynced(fpChunk.map((f) => f.id!).filter(Boolean));
+          pushedFingerprints += fpRes.saved;
+          continue;
+        }
+
+        // The API reports only a skipped count, so isolate failures before acknowledging them.
+        for (const fingerprint of fpChunk) {
+          const single = await hajiri.pushFingerprints([fingerprint]);
+          if (!single.success) throw new Error(single.message || 'Hajiri rejected fingerprint');
+          if (single.saved === 1 && (single.skipped ?? 0) === 0) {
+            this.db.markFingerprintsSynced(fingerprint.id ? [fingerprint.id] : []);
+            pushedFingerprints++;
+          }
+        }
       }
     }
 

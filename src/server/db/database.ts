@@ -961,6 +961,18 @@ export class LocalDatabase {
     }));
   }
 
+  requeueMissingFingerprints(remoteFingerprints: ZkFingerprint[]): number {
+    const remote = new Set(remoteFingerprints.map((f) => `${f.user_id}:${f.fid}:${f.template}`));
+    const missingIds = this.listFingerprints()
+      .filter((f) => f.synced && f.id !== undefined && !remote.has(`${f.user_id}:${f.fid}:${f.template}`))
+      .map((f) => f.id!);
+    if (missingIds.length === 0) return 0;
+    const placeholders = missingIds.map(() => '?').join(',');
+    this.exec(`UPDATE fingerprints SET synced = 0 WHERE id IN (${placeholders})`, missingIds);
+    this.persist();
+    return missingIds.length;
+  }
+
   upsertFingerprints(fingers: ZkFingerprint[], markSynced = false): number {
     const now = new Date().toISOString();
     let count = 0;

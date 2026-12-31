@@ -4,6 +4,36 @@ import { SyncEngine } from '../src/server/sync/engine';
 import type { HajiriApiClient } from '../src/server/hajiri/client';
 
 describe('local recovery', () => {
+  it('retries a fingerprint skipped before its attendance permission was granted', async () => {
+    const db = await LocalDatabase.open(null);
+    let allowed = false;
+    const stored: Array<{ user_id: string; fid: number; template: string }> = [];
+    const remote = {
+      checkHealth: async () => ({ ok: true, latencyMs: 1, organization: { id: 5, name: 'Office', slug: 'office' } }),
+      getFingerprints: async () => stored.map((f) => ({ ...f, uid: 1022, size: 2, valid: 1, mark: 'mark' })),
+      pushFingerprints: async (items: Array<{ user_id: string; fid: number; template: string }>) => {
+        if (!allowed) return { success: true, saved: 0, skipped: items.length };
+        stored.push(...items);
+        return { success: true, saved: items.length, skipped: 0 };
+      },
+    } as unknown as HajiriApiClient;
+    const engine = new SyncEngine(db, undefined, () => remote);
+    try {
+      db.updateSettings({ hajiriApiKey: 'office-key', pushFingerprintsToServer: true });
+      const template = { uid: 1022, user_id: '1022', fid: 0, size: 2, valid: 1, template: 'abcd', mark: 'mark' };
+      db.upsertFingerprints([template], true); // Older bridge incorrectly acknowledged a skipped upload.
+      expect(await engine.pushUnsyncedToHajiri()).toMatchObject({ pushedFingerprints: 0 });
+      expect(db.getUnsyncedFingerprints()).toHaveLength(1);
+      allowed = true;
+      expect(await engine.pushUnsyncedToHajiri()).toMatchObject({ pushedFingerprints: 1 });
+      expect(db.getUnsyncedFingerprints()).toHaveLength(0);
+      expect(stored).toHaveLength(1);
+    } finally {
+      await engine.shutdown();
+      db.close();
+    }
+  });
+
   it('keeps queued punches while importing a local backup and rejects another company key', async () => {
     const source = await LocalDatabase.open(null);
     const target = await LocalDatabase.open(null);
