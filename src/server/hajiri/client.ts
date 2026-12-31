@@ -279,6 +279,7 @@ export class HajiriApiClient {
       card: Number(u.card ?? 0),
       email: u.email ?? null,
       is_active: u.is_active !== false,
+      allow_fingerprint: u.allow_fingerprint !== false,
     }));
   }
 

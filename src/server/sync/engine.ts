@@ -700,7 +700,18 @@ export class SyncEngine extends EventEmitter {
   }> {
     const hajiri = this.hajiriFactory(this.db);
     await this.requireScopedHajiri(hajiri);
-    const unsynced = this.db.getUnsyncedAttendance(deviceId);
+    const settings = this.db.getSettings();
+    const directory = settings.requireHajiriAccountForUpload
+      ? await hajiri.getUsers()
+      : null;
+    const registered = directory
+      ? new Set(directory.filter((user) => user.is_active !== false).map((user) => user.user_id))
+      : null;
+    const fingerprintAllowed = directory
+      ? new Set(directory.filter((user) => user.is_active !== false && user.allow_fingerprint !== false).map((user) => user.user_id))
+      : null;
+    const unsynced = this.db.getUnsyncedAttendance(deviceId)
+      .filter((record) => !registered || registered.has(record.user_id));
 
     let pushedPunches = 0;
     let skippedPunches = 0;
@@ -737,11 +748,11 @@ export class SyncEngine extends EventEmitter {
     }
 
     let pushedFingerprints = 0;
-    const settings = this.db.getSettings();
     if (settings.pushFingerprintsToServer) {
       // A previous upload may have been skipped by Hajiri but marked synced by an older bridge.
       this.db.requeueMissingFingerprints(await hajiri.getFingerprints());
-      const unsyncedFps = this.db.getUnsyncedFingerprints();
+      const unsyncedFps = this.db.getUnsyncedFingerprints()
+        .filter((fingerprint) => !fingerprintAllowed || fingerprintAllowed.has(fingerprint.user_id));
       const fpChunkSize = 50;
       for (let i = 0; i < unsyncedFps.length; i += fpChunkSize) {
         const fpChunk = unsyncedFps.slice(i, i + fpChunkSize);

@@ -4,12 +4,39 @@ import { SyncEngine } from '../src/server/sync/engine';
 import type { HajiriApiClient } from '../src/server/hajiri/client';
 
 describe('local recovery', () => {
+  it('holds terminal punches until the badge has a Hajiri account', async () => {
+    const db = await LocalDatabase.open(null);
+    const received: string[] = [];
+    const remote = {
+      checkHealth: async () => ({ ok: true, latencyMs: 1, organization: { id: 5, name: 'Office', slug: 'office' } }),
+      getUsers: async () => [{ uid: 1022, user_id: '1022', name: 'Sujan', privilege: 0, password: '', group_id: '', card: 0, is_active: true }],
+      pushAttendanceRecords: async (records: Array<{ user_id: string }>) => {
+        received.push(...records.map((record) => record.user_id));
+        return { success: true, inserted: records.length, skipped: 0, unknown_users: [] };
+      },
+    } as unknown as HajiriApiClient;
+    const engine = new SyncEngine(db, undefined, () => remote);
+    try {
+      db.updateSettings({ hajiriApiKey: 'office-key', pushFingerprintsToServer: false });
+      for (const userId of ['12', '1022']) {
+        db.insertAttendanceBatch([{ device_id: null, device_remote_id: null, device_serial: null, uid: Number(userId), user_id: userId, timestamp: '2026-12-31 09:00:00', status: 1, punch: 0 }]);
+      }
+      expect(await engine.pushUnsyncedToHajiri()).toMatchObject({ pushedPunches: 1 });
+      expect(received).toEqual(['1022']);
+      expect(db.getUnsyncedAttendance().map((record) => record.user_id)).toEqual(['12']);
+    } finally {
+      await engine.shutdown();
+      db.close();
+    }
+  });
+
   it('retries a fingerprint skipped before its attendance permission was granted', async () => {
     const db = await LocalDatabase.open(null);
     let allowed = false;
     const stored: Array<{ user_id: string; fid: number; template: string }> = [];
     const remote = {
       checkHealth: async () => ({ ok: true, latencyMs: 1, organization: { id: 5, name: 'Office', slug: 'office' } }),
+      getUsers: async () => [{ uid: 1022, user_id: '1022', name: 'Sujan', privilege: 0, password: '', group_id: '', card: 0, is_active: true, allow_fingerprint: true }],
       getFingerprints: async () => stored.map((f) => ({ ...f, uid: 1022, size: 2, valid: 1, mark: 'mark' })),
       pushFingerprints: async (items: Array<{ user_id: string; fid: number; template: string }>) => {
         if (!allowed) return { success: true, saved: 0, skipped: items.length };
@@ -22,11 +49,12 @@ describe('local recovery', () => {
       db.updateSettings({ hajiriApiKey: 'office-key', pushFingerprintsToServer: true });
       const template = { uid: 1022, user_id: '1022', fid: 0, size: 2, valid: 1, template: 'abcd', mark: 'mark' };
       db.upsertFingerprints([template], true); // Older bridge incorrectly acknowledged a skipped upload.
+      db.upsertFingerprints([{ ...template, uid: 12, user_id: '12', template: 'efgh' }], false);
       expect(await engine.pushUnsyncedToHajiri()).toMatchObject({ pushedFingerprints: 0 });
-      expect(db.getUnsyncedFingerprints()).toHaveLength(1);
+      expect(db.getUnsyncedFingerprints()).toHaveLength(2);
       allowed = true;
       expect(await engine.pushUnsyncedToHajiri()).toMatchObject({ pushedFingerprints: 1 });
-      expect(db.getUnsyncedFingerprints()).toHaveLength(0);
+      expect(db.getUnsyncedFingerprints().map((f) => f.user_id)).toEqual(['12']);
       expect(stored).toHaveLength(1);
     } finally {
       await engine.shutdown();

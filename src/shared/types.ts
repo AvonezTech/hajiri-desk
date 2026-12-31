@@ -130,6 +130,7 @@ export interface ZkUser {
   card: number;
   email?: string | null;
   is_active?: boolean;
+  allow_fingerprint?: boolean;
 }
 
 export interface ZkFingerprint {
@@ -194,6 +195,7 @@ export interface AppSettings {
   syncUsersToDevice: boolean;
   syncFingerprintsToDevice: boolean;
   pushFingerprintsToServer: boolean;
+  requireHajiriAccountForUpload: boolean;
   pullDevicesFromServer: boolean;
   allowPairingCodeRecovery: boolean;
   passwordHint: string;
@@ -213,6 +215,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   syncUsersToDevice: true,
   syncFingerprintsToDevice: true,
   pushFingerprintsToServer: true,
+  requireHajiriAccountForUpload: true,
   pullDevicesFromServer: true,
   allowPairingCodeRecovery: false,
   passwordHint: '',

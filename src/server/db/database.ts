@@ -586,6 +586,10 @@ export class LocalDatabase {
         raw.pushFingerprintsToServer !== undefined
           ? Boolean(raw.pushFingerprintsToServer)
           : current.pushFingerprintsToServer,
+      requireHajiriAccountForUpload:
+        raw.requireHajiriAccountForUpload !== undefined
+          ? Boolean(raw.requireHajiriAccountForUpload)
+          : current.requireHajiriAccountForUpload,
       pullDevicesFromServer:
         raw.pullDevicesFromServer !== undefined
           ? Boolean(raw.pullDevicesFromServer)

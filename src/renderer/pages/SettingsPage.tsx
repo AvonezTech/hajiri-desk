@@ -435,6 +435,16 @@ export function SettingsPage({
             <span>Upload newly enrolled terminal fingerprints to Hajiri</span>
           </label>
 
+          <label className="flex items-start gap-2.5 text-sm text-[#14212E]">
+            <input
+              type="checkbox"
+              className="mt-0.5 h-4 w-4 rounded accent-[#0E7490]"
+              checked={form.requireHajiriAccountForUpload}
+              onChange={(e) => update('requireHajiriAccountForUpload', e.target.checked)}
+            />
+            <span>Only upload data for employees with a Hajiri account in this organization. Unregistered terminal badges stay in Hajiri Desk until an Admin, HR, or Staff account is created.</span>
+          </label>
+
           <label className="flex items-center gap-2.5 text-sm text-[#14212E]">
             <input
               type="checkbox"
