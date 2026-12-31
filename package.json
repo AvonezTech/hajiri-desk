@@ -3,7 +3,10 @@
   "version": "1.0.0",
   "description": "ZKTeco biometric attendance & LAN sync bridge for Hajiri HRMS — run on any office laptop via npx or package as an Electron desktop app",
   "license": "MIT",
-  "author": "AvonezTech",
+  "author": {
+    "name": "Avonez Technology",
+    "email": "avoneztechnology@gmail.com"
+  },
   "homepage": "https://github.com/AvonezTech/hajiri-desk#readme",
   "repository": {
     "type": "git",
@@ -60,6 +63,7 @@
     "start:server": "node dist-server/cli.js --headless",
     "start:electron": "npm run build && electron dist-electron/main.js",
     "package": "npm run build && electron-builder --config electron-builder.yml",
+    "pack": "npm run build && electron-builder --config electron-builder.yml --dir",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",

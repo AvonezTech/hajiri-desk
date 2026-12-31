@@ -152,6 +152,8 @@ npm install
 npm run package
 ```
 
+The installer uses the Avonez icon on Linux, Windows, and macOS. `npm run package` creates an AppImage and `.deb` on Linux, an NSIS installer on Windows, or a DMG on macOS in `release/`. Use `npm run pack` to check an unpacked desktop build without creating an installer. On first launch, Desk guides you through creating a local password, saving a recovery key, and connecting to Hajiri with a pairing code.
+
 ## Development & Testing
 
 ```bash

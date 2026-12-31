@@ -1,5 +1,6 @@
 appId: com.avonez.hajiridesk
 productName: Hajiri-Desk
+electronDist: node_modules/electron/dist
 extraMetadata:
   main: dist-electron/main.js
 directories:
@@ -7,11 +8,15 @@ directories:
 files:
   - dist-electron/**/*
   - dist-renderer/**/*
+  - build/icons/**/*
   - node_modules/sql.js/**/*
   - package.json
 asarUnpack:
   - node_modules/sql.js/dist/sql-wasm.wasm
 linux:
+  icon: build/icons/png/512x512.png
+  executableName: hajiri-desk
+  artifactName: hajiri-desk-${version}-${arch}.${ext}
   desktop:
     StartupWMClass: com.avonez.hajiridesk
   target:
@@ -19,9 +24,13 @@ linux:
     - deb
   category: Office
 win:
+  icon: build/icons/win/icon.ico
+  artifactName: hajiri-desk-${version}-${arch}.${ext}
   target:
     - nsis
 mac:
+  icon: build/icons/mac/icon.icns
+  artifactName: hajiri-desk-${version}-${arch}.${ext}
   target:
     - dmg
   category: public.app-category.productivity

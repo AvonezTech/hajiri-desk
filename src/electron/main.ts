@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { app, BrowserWindow, ipcMain, Menu, nativeImage, shell, Tray } from 'electron';
+import { app, BrowserWindow, ipcMain, Menu, shell, Tray } from 'electron';
 import { startHajiriDeskServer, type StartedServer } from '../server/index';
 
 let mainWindow: BrowserWindow | null = null;
@@ -10,6 +10,9 @@ let serverClosed = false;
 
 const isDev = Boolean(process.env.ELECTRON_START_URL);
 app.setName('Hajiri-Desk');
+if (process.platform === 'win32') {
+  app.setAppUserModelId('com.avonez.hajiridesk');
+}
 if (process.platform === 'linux') {
   app.commandLine.appendSwitch('class', 'com.avonez.hajiridesk');
 }
@@ -34,6 +37,7 @@ async function createWindow(apiBaseUrl: string) {
     minWidth: 1024,
     minHeight: 680,
     title: 'Hajiri-Desk',
+    icon: path.join(app.getAppPath(), 'build', 'icons', 'png', '512x512.png'),
     backgroundColor: '#F3F5F7',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -61,13 +65,8 @@ async function createWindow(apiBaseUrl: string) {
   });
 }
 
-function setupTray(apiBaseUrl: string) {
-  // 16x16 minimal teal square PNG data URL for cross-platform tray icon
-  const icon = nativeImage.createFromDataURL(
-    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAIklEQVR42mNgYGBg+P//fwYGBgZGBrIBI8OoAaMGjBowAAAwlQQR0p4V5QAAAABJRU5ErkJggg=='
-  );
-
-  tray = new Tray(icon);
+function setupTray() {
+  tray = new Tray(path.join(app.getAppPath(), 'build', 'icons', 'png', '16x16.png'));
   tray.setToolTip('Hajiri-Desk — ZKTeco Attendance Sync');
 
   const contextMenu = Menu.buildFromTemplate([
@@ -145,7 +144,7 @@ if (gotSingleInstanceLock) {
     }
 
     registerIpc(apiBaseUrl, dataDir);
-    setupTray(apiBaseUrl);
+    setupTray();
     await createWindow(apiBaseUrl);
 
     app.on('activate', () => {

@@ -282,13 +282,15 @@ export function App() {
   if (!auth?.authenticated || setupRecoveryKey) {
     return <div className="flex h-full items-center justify-center bg-[#F3F5F7] p-6">
       {setupRecoveryKey ? <div className="panel w-full max-w-md space-y-4 p-7">
+        <img src="./avonez.svg" alt="Avonez" className="h-10 w-auto" />
         <h1 className="text-xl font-semibold">Save your recovery key</h1>
         <p className="text-sm">This key is shown once. Store it somewhere safe to reset a forgotten Desk password.</p>
         <code className="block rounded bg-slate-100 p-3 text-center text-lg select-all">{setupRecoveryKey}</code>
         <button type="button" className="btn-secondary" onClick={() => { const blob = new Blob([setupRecoveryKey + '\n'], { type: 'text/plain' }); const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'hajiri-desk-recovery-key.txt'; a.click(); URL.revokeObjectURL(a.href); }}>Download key</button>
         <button type="button" className="btn-primary w-full justify-center" onClick={() => setSetupRecoveryKey('')}>I saved my key</button>
       </div> : <form onSubmit={(event) => void submitAuth(event)} className="panel w-full max-w-sm space-y-4 p-7">
-        <h1 className="text-xl font-semibold text-[#14212E]">Hajiri-Desk</h1>
+        <img src="./avonez.svg" alt="Avonez" className="h-10 w-auto" />
+        <h1 className="text-xl font-semibold text-[#14212E]">{auth?.setupRequired ? 'Set up Hajiri-Desk' : 'Hajiri-Desk'}</h1>
         <p className="text-sm text-[#556677]">{auth?.setupRequired ? 'Create a password for this office computer (at least 12 characters).' : authMode === 'recover' ? 'Reset your Desk password.' : 'Enter the password for this office computer.'}</p>
         {authMode === 'recover' && !auth?.setupRequired && <><select className="field-input w-full" value={recoveryMethod} onChange={(e) => setRecoveryMethod(e.target.value as 'recovery-key' | 'pairing-code')}><option value="recovery-key" disabled={!auth?.recoveryMethods.recoveryKey}>Recovery key</option><option value="pairing-code" disabled={!auth?.recoveryMethods.pairingCode}>Pairing code / API key</option></select><input className="field-input w-full" value={recoverySecret} onChange={(e) => setRecoverySecret(e.target.value)} placeholder="Recovery key or pairing code" required /></>}
         <input className="field-input w-full" type="password" autoComplete={auth?.setupRequired || authMode === 'recover' ? 'new-password' : 'current-password'} value={password} onChange={(event) => setPassword(event.target.value)} placeholder={auth?.setupRequired || authMode === 'recover' ? 'New Desk password' : 'Desk password'} required />
